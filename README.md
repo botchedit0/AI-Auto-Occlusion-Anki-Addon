@@ -145,3 +145,9 @@ ocr_engine.py           # Native Tesseract runner (PSM 12, line grouping, mergin
 ## License
 
 GNU AGPL v3+ (same as Anki)
+
+### Card-specific corrections and Step 1 pearls
+
+In Smart Occlusion, each box shows its native card number. Boxes grouped into one card share that number. Each suggested correction, pearl or explanation shows its target card and recall topic before approval. Approved entries appear on the matching card back. Ordinary Back Extra text and explanations saved by older versions remain shared, because they have no recorded target.
+
+Smart Occlusion follows the target mask when you regroup or remove it through the panel. Undo restores the prior Back Extra along with the prior masks. To verify a slide, create two card groups, approve a different pearl for each, and preview both answers in Browse.

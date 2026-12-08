@@ -160,6 +160,41 @@
         };
     }
 
+    function cardNumbers(s, masks) {
+        // Anki assigns unsaved manual answer groups the first free positive ordinal.
+        const numbers = new Map();
+        const used = new Set();
+        for (const [id, g] of s.baseline.groups) {
+            if (Number.isInteger(g.ordinal)) {
+                numbers.set(id, g.ordinal);
+                used.add(g.ordinal);
+            } else if (g.object.type === "i-text") {
+                numbers.set(id, 0);
+            }
+        }
+        let free = 1;
+        for (const id of s.baseline.groups.keys()) {
+            if (numbers.has(id)) continue;
+            while (used.has(free)) free++;
+            numbers.set(id, free);
+            used.add(free++);
+        }
+        let next = Math.max(0, ...used, ...s.info.reserved);
+        for (const m of masks) {
+            if (!numbers.has(m.group)) numbers.set(m.group, ++next);
+        }
+        return numbers;
+    }
+
+    function maskLocations(masks, numbers) {
+        const locations = new Map();
+        for (const [group, members] of buckets(masks)) {
+            const card = numbers.get(group);
+            if (card) members.forEach((m, index) => locations.set(m.id, {card, index}));
+        }
+        return locations;
+    }
+
     function render(s) {
         const busy = Boolean(s.pending || s.applying);
         s.run.disabled = busy;
@@ -171,20 +206,27 @@
         s.input.disabled = busy;
         s.settings.disabled = busy;
         for (const old of s.figure.querySelectorAll("span")) old.remove();
+        const numbers = cardNumbers(s, s.draft);
+        const locations = maskLocations(s.draft, numbers);
         for (const mask of s.draft) {
-            if (mask.locked) continue;
+            const location = locations.get(mask.id);
+            if (!location) continue;
             const region = element("span");
-            region.title = mask.id + " · " + mask.group;
+            const concept = s.proposals.flatMap(p => p.notes).find(n => locations.get(n.mask_id)?.card === location.card)?.topic || mask.group;
+            region.title = "Card " + location.card + " · " + concept + " · " + mask.id;
+            const badge = element("b", String(location.card));
+            badge.style.cssText = "position:absolute;left:0;top:0;background:#332b17;color:white;padding:0 3px;font: bold 11px sans-serif;pointer-events:none";
+            region.append(badge);
             const [x,y,w,h] = mask.box;
             Object.assign(region.style, {position:"absolute", boxSizing:"border-box", border:"1px solid #64521f",
                 background:"rgba(255,209,75,.72)", left:x*100+"%", top:y*100+"%", width:w*100+"%", height:h*100+"%"});
-            if (!busy) editRectangle(s, region, mask);
+            if (!busy && !mask.locked) editRectangle(s, region, mask);
             s.figure.append(region);
         }
         s.education.textContent = "";
         const notes = s.proposals.flatMap(p => p.notes);
         for (const kind of ["Medical corrections", "Step 1 pearls", "Explanations"]) {
-            const section = notes.filter(n => n.kind === kind);
+            const section = notes.filter(n => n.kind === kind && locations.has(n.mask_id));
             if (section.length) s.education.append(element("h4", kind));
             for (const entry of section) {
                 const row = element("label");
@@ -193,7 +235,7 @@
                 check.type = "checkbox";
                 check.checked = entry.approved;
                 check.onchange = () => { entry.approved = check.checked; };
-                row.append(check, document.createTextNode(" " + entry.text));
+                row.append(check, document.createTextNode(" Card " + locations.get(entry.mask_id).card + " · " + entry.topic + " — " + entry.text));
                 s.education.append(row);
             }
         }
@@ -228,7 +270,7 @@
             s.status.textContent = "Analyzing image…";
             render(s);
             pycmd("smartOcclusion:" + id + ":" + JSON.stringify({imageData:bitmap.toDataURL("image/png"),
-                masks:s.draft, history:s.history.slice(-24), instruction}));
+                masks:s.draft, cardNumbers:Object.fromEntries(cardNumbers(s, s.draft)), history:s.history.slice(-24), instruction}));
         } catch (e) { s.pending = null; s.status.textContent = e.message; render(s); }
     }
 
@@ -243,14 +285,14 @@
             if (pending.cancelled) throw new Error("Analysis cancelled.");
             if (result.error) throw new Error(result.error);
             const notes = [
-                ...result.corrections.map(c => ({kind:"Medical corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
-                ...result.pearls.map(p => ({kind:"Step 1 pearls", text:"Step 1 pearl: " + p})),
-                ...result.extra.map(text => ({kind:"Explanations", text})),
+                ...result.corrections.map(c => ({...c, kind:"Medical corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
+                ...result.pearls.map(p => ({...p, kind:"Step 1 pearls", text:"Step 1 pearl: " + p.text})),
+                ...result.extra.map(e => ({...e, kind:"Explanations"})),
             ].map(note => ({...note, approved:false}));
             s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
             s.draft = result.masks;
             s.history.push({instruction:pending.instruction, operations:result.changes,
-                noteSuggestions:notes.map(n => n.text)});
+                noteSuggestions:notes.map(({mask_id, topic, text}) => ({mask_id, topic, text}))});
             s.input.value = "";
             s.status.textContent = result.changes.length + " proposed edits · "
                 + new Set(s.draft.filter(m => !m.locked).map(m => m.group)).size + " editable card groups";
@@ -283,27 +325,44 @@
             throw new Error("This edit would remove every mask from a saved note. Keep a card group or cancel.");
         if (s.info.saved && lost.length && !confirm("Removing or combining these card groups may retire "
             + "existing cards and affect access to their review history: " + lost.join(", ") + ". Apply anyway?")) return;
-        const lines = s.proposals.flatMap(p => p.notes).filter(n => n.approved).map(n => n.text);
+        const ordinals = cardNumbers(s, s.draft);
+        const targets = maskLocations(s.draft, ordinals);
+        const lines = s.proposals.flatMap(p => p.notes).filter(n => n.approved && targets.has(n.mask_id))
+            .map(n => ({...targets.get(n.mask_id), text:n.text, topic:n.topic}));
+        const moves = [];
+        for (const [id, old] of maskLocations(s.baseline.masks, ordinals)) {
+            const dest = targets.get(id);
+            if (!dest || old.card !== dest.card || old.index !== dest.index) {
+                moves.push({from:[old.card, old.index], to:dest ? [dest.card, dest.index] : null});
+            }
+        }
         const changed = [...new Set([...from.keys(), ...to.keys()])].filter(k => !same(from.get(k), to.get(k)));
         if (!changed.length && !lines.length) throw new Error("No mask edits or approved explanations to apply.");
-        const updates = await extra(s, lines.length ? {lines} : null);
+        const prepared = await extra(s, lines.length || moves.length ? {lines, moves} : null);
+        const updates = prepared?.unchanged ? null : prepared;
         assertFresh(s);
         const bounding = s.canvas.getObjects().find(o => o.id === "boundingBox" || o.fill === "transparent");
         if (!bounding) throw new Error("Cannot locate native image bounds.");
-        const reserved = [...s.info.reserved, ...[...s.baseline.groups.values()].map(g => g.ordinal || 0)];
-        let next = Math.max(0, ...reserved);
-        // Assign ordinals above existing card numbers, including empty cards in the collection.
-        const ordinals = new Map([...s.baseline.groups].map(([k,g]) => [k,g.ordinal]));
+        const pinned = [];
         const original = s.canvas.getObjects().slice();
         if (!s.info.saved && !from.size && changed.length) await selectHideAll();
         assertFresh(s);
         try {
             s.canvas.discardActiveObject();
+            // Pin implicit ordinals before regrouping, so Anki cannot reassign an unchanged card.
+            for (const [id, g] of s.baseline.groups) {
+                if (g.ordinal != null || changed.includes(id) || !ordinals.get(id)) continue;
+                const objects = g.object.type === "group" ? g.object.getObjects() : [g.object];
+                for (const o of objects) {
+                    pinned.push([o,o.ordinal]);
+                    o.ordinal = ordinals.get(id);
+                }
+            }
             for (const id of changed) {
                 if (from.has(id)) s.canvas.remove(s.baseline.groups.get(id).object);
                 const group = to.get(id);
                 if (!group) continue;
-                const ordinal = ordinals.get(id) ?? ++next;
+                const ordinal = ordinals.get(id);
                 const shapes = group.map(m => {
                     const [left,top,width,height] = m.box;
                     return new s.editor.Rectangle({left,top,width,height,ordinal,fill:m.fill});
@@ -322,12 +381,13 @@
             s.editor.redraw();
             globalThis.saveOcclusions();
             await globalThis.saveNow();
-            s.applied = {original, undoExtra:updates?.undo, historyLength:s.proposals[0].historyLength};
+            s.applied = {original, pinned, undoExtra:updates?.undo, historyLength:s.proposals[0].historyLength};
             s.baseline = snapshot(s);
             s.draft = s.baseline.masks;
             s.proposals = [];
             s.status.textContent = "Applied to the native editor.";
         } catch (error) {
+            for (const [o, value] of pinned) o.ordinal = value;
             restore(s, original);
             if (updates) {
                 const pairs = updates.fields.map(([k,v]) => [k,v]);
@@ -360,6 +420,7 @@
             const record = s.applied;
             const updates = await extra(s, record.undoExtra ? {undo:record.undoExtra} : null);
             assertFresh(s);
+            for (const [o, value] of record.pinned) o.ordinal = value;
             restore(s, record.original);
             if (updates) fields(s, updates.fields);
             globalThis.saveOcclusions();

@@ -1,5 +1,4 @@
 """Anki task and native field bridge. Credentials never enter the webview."""
-import html
 import json
 import re
 from subprocess import TimeoutExpired
@@ -9,6 +8,7 @@ from aqt.editor import Editor
 from aqt.utils import askUser
 
 from .smart_analysis import MAX_MESSAGE_LENGTH, analyze_image
+from .card_extras import update_extras
 from .smart_session import Cancellation, Store
 from .smart_settings import settings, show_settings
 
@@ -128,12 +128,9 @@ def prepare_extra(message, editor):
                 return {"error": "Back Extra has changed since Apply. Undo would replace a manual edit."}
             after = old
         else:
-            lines = data["lines"]
-            if not isinstance(lines, list) or len(lines) > 100 or any(
-                not isinstance(s, str) or len(s) > 1200 for s in lines
-            ):
-                raise ValueError()
-            after = before + "".join("<div>" + html.escape(s) + "</div>" for s in lines)
+            after = update_extras(before, data["lines"], data.get("moves", []))
+            if after == before:
+                return {"unchanged": True}
         fields[index][1] = after
         return {"fields": fields, "undo": [before, after], "index": index}
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):

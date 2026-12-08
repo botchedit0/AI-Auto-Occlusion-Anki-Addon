@@ -84,7 +84,8 @@ def infer(provider, store, account, model, request, payload, cancelled):
     if not model or model not in dict(models(provider, store, account)):
         raise ValueError("Choose an available vision model in Smart Occlusion settings.")
     prompt = json.dumps(dict(width=request.width, height=request.height, words=[asdict(w) for w in request.words],
-                             preferences=request.instructions, masks=payload["masks"], history=payload["history"],
+                             preferences=request.instructions, masks=payload["masks"],
+                             card_numbers=payload.get("cardNumbers", {}), history=payload["history"],
                              instruction=payload["instruction"]), ensure_ascii=False)
     image = base64.b64encode(request.png).decode()
     if cancelled.is_set():

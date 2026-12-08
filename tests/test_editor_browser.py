@@ -45,7 +45,7 @@ class TestEditor(unittest.TestCase):
         def respond(data):
             payload = json.loads(data)
             calls.append(payload)
-            raw = json.dumps(dict(operations=[replies[len(calls)-1]],pearls=["Fixture pearl"],corrections=[]))
+            raw = json.dumps(dict(operations=[replies[len(calls)-1]],pearls=[dict(mask_id="answer",topic="Motor cortex",text="Fixture pearl")],corrections=[]))
             return edits.apply_edits(raw,payload["masks"],request)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=shutil.which("chromium"),headless=True)
@@ -69,7 +69,7 @@ class TestEditor(unittest.TestCase):
                     if(cmd==="smartOcclusionInfo") return cb({model:"test fixture",provider:"test",saved:true,modern:true,reserved:[3]});
                     if(cmd.startsWith("smartOcclusionExtra:")){
                         const payload=JSON.parse(cmd.slice(cmd.indexOf(":")+1));
-                        const val=payload.undo?payload.undo[0]:window.extra+payload.lines.join(" ");
+                        const val=payload.undo?payload.undo[0]:window.extra+payload.lines.map(line=>line.text).join(" ");
                         cb({fields:[["Back Extra",val]],index:0,undo:[window.extra,val]}); return;
                     }
                     const [,id] = cmd.split(":"); const body=cmd.slice(cmd.indexOf(":",cmd.indexOf(":")+1)+1);

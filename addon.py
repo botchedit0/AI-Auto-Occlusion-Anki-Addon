@@ -26,6 +26,7 @@ License: GNU AGPL v3+
 
 from aqt import gui_hooks
 
+from .card_extras import card_html
 from .editor_integration import on_mask_editor_image_loaded
 from .message_handler import handle_messages
 
@@ -34,3 +35,4 @@ def init():
     """Initialize the addon by registering hooks"""
     gui_hooks.editor_mask_editor_did_load_image.append(on_mask_editor_image_loaded)
     gui_hooks.webview_did_receive_js_message.append(handle_messages)
+    gui_hooks.card_will_show.append(card_html)

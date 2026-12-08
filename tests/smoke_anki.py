@@ -45,8 +45,10 @@ class DesktopSmoke:
                 if word.text.lower() in {"raises", "levels"}:
                     ops.append(dict(op="ADD_MASK", id=f"word-{word.id}", group=word.text.lower(),
                                     word_ids=[word.id], box=[]))
-            return json.dumps(dict(operations=ops, pearls=["Insulin recruits GLUT4."],
-                                   corrections=[dict(original="Insulin raises blood glucose",
+            target = next(op["id"] for op in ops if op["group"] == "raises")
+            label = dict(mask_id=target, topic="Insulin action")
+            return json.dumps(dict(operations=ops, pearls=[dict(**label,text="Insulin recruits GLUT4.")],
+                                   corrections=[dict(**label,original="Insulin raises blood glucose",
                                                      correction="Insulin lowers blood glucose.")]))
         analysis.infer = fixture
         settings = aqt.mw.addonManager.getConfig("anki_smart_occlusion") or {}
@@ -158,7 +160,9 @@ class DesktopSmoke:
         assert ("Insulin lowers blood glucose." in extra) == approved, extra
         cards = stored.cards()
         assert len(cards) == 2, cards
-        assert all("GLUT4" in card.answer() for card in cards)
+        card_html = importlib.import_module("anki_smart_occlusion.card_extras").card_html
+        answers = [card_html(card.answer(), card, "reviewAnswer") for card in cards]
+        assert sum("GLUT4" in answer for answer in answers) == 1, answers
         (image_name,) = col.media.files_in_str(note.mid, stored.fields[indices.image])
         image = QImage(str(Path(col.media.dir()) / image_name))
         assert image.convertToFormat(QImage.Format.Format_RGB888) == self.fixture

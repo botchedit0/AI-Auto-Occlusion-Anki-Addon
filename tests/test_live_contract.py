@@ -34,7 +34,7 @@ class TestEdits(unittest.TestCase):
     request = provider.AnalysisRequest(b"png",100,100,words,"")
 
     def apply(self, before, *ops):
-        raw = json.dumps(dict(operations=ops, pearls=["test"], corrections=[]))
+        raw = json.dumps(dict(operations=ops, pearls=[], corrections=[]))
         return edits.apply_edits(raw, before, self.request)
 
     def add(self, id="a", group="motor", op="ADD_MASK"):
@@ -53,9 +53,9 @@ class TestEdits(unittest.TestCase):
         self.assertNotEqual(ungrouped[0]["group"],ungrouped[1]["group"])
         grouped = self.apply(ungrouped,dict(op="GROUP_MASKS",ids=["a","b"]))["masks"]
         self.assertEqual(grouped,first["masks"])
-        result = self.apply(grouped,dict(op="REMOVE_MASK",id="a"),dict(op="UPDATE_BACK_EXTRA",text="Explanation"))
+        result = self.apply(grouped,dict(op="REMOVE_MASK",id="a"),dict(op="UPDATE_BACK_EXTRA",mask_id="b",topic="Motor cortex",text="Explanation"))
         self.assertEqual(result["masks"],[b])
-        self.assertEqual(result["extra"],["Explanation"])
+        self.assertEqual(result["extra"],[dict(mask_id="b",topic="Motor cortex",text="Explanation")])
 
     def test_bad_edits_leave_input_unchanged(self):
         before = self.apply([],self.add())["masks"]
