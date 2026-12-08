@@ -58,7 +58,7 @@ class SmartAnalysisTest(unittest.TestCase):
     def test_unavailable_provider_fails_without_ocr_or_fallback(self):
         with patch.object(analysis, "_recognize") as recognize:
             with self.assertRaisesRegex(ValueError, "provider is unavailable"):
-                analysis.analyze_image({"imageData": "data:image/png;base64,iVBORw0KGgo="},
+                analysis.analyze_image({"imageData": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"},
                                        {"smart_provider": "openai"})
             recognize.assert_not_called()
 

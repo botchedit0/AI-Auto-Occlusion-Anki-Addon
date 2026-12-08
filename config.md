@@ -1,6 +1,6 @@
 # Configuration
 
-**Tools > Add-ons > Auto Image Occlusion > Config**
+**Tools > Add-ons > Anki Smart Occlusion > Config**
 
 ## Options
 

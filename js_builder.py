@@ -494,6 +494,7 @@ def build_injection_javascript(config):
         }});
 
         // Add to toolbar at the end
+        window.SmartOcclusion?.addButtons(container);
         toolbar.appendChild(container);
 
         console.log('[Auto-IO] Segmented button and merge factor popover added successfully');

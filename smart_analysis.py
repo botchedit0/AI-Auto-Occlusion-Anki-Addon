@@ -1,7 +1,7 @@
 """Run word-level OCR and validate provider results in the background."""
 
 import base64
-import binascii
+import struct
 
 from .ocr_engine import _recognize
 from .smart_provider import AnalysisRequest, PROVIDERS, Word, validate_response
@@ -12,7 +12,7 @@ MAX_MESSAGE_LENGTH = (MAX_PNG_BYTES + 2) // 3 * 4 + 1024
 
 
 def analyze_image(payload, config):
-    data_url = payload.get("imageData")
+    data_url = payload.get("imageData") if isinstance(payload, dict) else None
     prefix = "data:image/png;base64,"
     if not isinstance(data_url, str) or not data_url.startswith(prefix):
         raise ValueError("Smart Occlusion requires a PNG screenshot.")
@@ -21,10 +21,15 @@ def analyze_image(payload, config):
         raise ValueError("The screenshot is too large for Smart Occlusion.")
     try:
         png = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error) as exc:
+    except ValueError as exc:
         raise ValueError("Could not decode the screenshot.") from exc
-    if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_PNG_BYTES:
+    if (not 24 <= len(png) <= MAX_PNG_BYTES
+            or png[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"):
         raise ValueError("Invalid PNG screenshot or screenshot too large.")
+
+    width, height = struct.unpack(">II", png[16:24])
+    if not width or not height or width * height > 32_000_000:
+        raise ValueError("Unsupported screenshot dimensions.")
 
     provider = config.get("smart_provider", "mock")
     if not isinstance(provider, str) or provider not in PROVIDERS:
@@ -32,7 +37,7 @@ def analyze_image(payload, config):
     instructions = config.get("smart_instructions", "")
     if not isinstance(instructions, str) or len(instructions) > 4000:
         raise ValueError("Smart Occlusion instructions must be at most 4,000 characters.")
-    tsv_data, (width, height) = _recognize(png, None, config)
+    tsv_data, _ = _recognize(png, (width, height), config)
     words = words_from_tsv(tsv_data, width, height)
     if not words:
         raise ValueError("Tesseract found no words in this screenshot.")

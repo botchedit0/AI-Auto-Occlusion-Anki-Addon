@@ -1,6 +1,7 @@
-# Auto Image Occlusion - Anki Addon
+# Anki Smart Occlusion
 
-Automatically detect text regions in images and create Image Occlusion shapes with one click. Works with Anki's native Image Occlusion editor (25.09+).
+Create editable occlusions in Anki’s native Image Occlusion editor (25.09+).
+The original one-click OCR tool and the Smart Occlusion prototype are both available.
 
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
@@ -37,7 +38,7 @@ brew install tesseract
 
 ### Install Addon
 
-**AnkiWeb:** Tools > Add-ons > Get Add-ons > code `1414192727`
+**Original OCR-only release:** Tools > Add-ons > Get Add-ons > code `1414192727`
 
 **Manual:** Copy this folder to your Anki addons directory:
 - Windows: `%APPDATA%\Anki2\addons21\`
@@ -55,9 +56,21 @@ Restart Anki. The addon is ready to use immediately with zero setup.
 5. Adjust the generated occlusion boxes as needed
 6. Click **Add** to create your cards
 
+## Smart Occlusion prototype
+
+1. In Anki’s native Image Occlusion editor, paste or load a screenshot and click **Smart Occlusion** beside the OCR controls.
+2. Review the proposed masks. Uncheck any concept you want to skip and explicitly approve each correction you want to include.
+3. Click **Apply to editor**. Review and edit the native shapes, then use Anki’s **Add** to create a new note. For an existing note, **Apply to editor** updates it through Anki’s normal field autosave. Use Anki’s ungroup action to adjust individual shapes in a group.
+
+The prototype uses a local mock provider and requires neither an account nor an API key. It masks candidate OCR words and groups repeated instances. To preview a demo correction, use an image containing the deliberately false sample line **Insulin raises blood glucose**. Approved corrections and selected explanations go into the note’s **Back Extra** field. The source image stays intact.
+
+Use the settings button beside Smart Occlusion to see provider, authentication, and model status and to save custom instructions for future providers. The mock is deterministic and only supplies sample medical feedback for the fixture above. ChatGPT, Gemini, Ollama, and standard OpenAI API integrations are outside this prototype.
+
+Run the provider and OCR tests with `python -m unittest discover -s tests -v`. See the [architecture review](docs/architecture.md) and [official Sign in with ChatGPT investigation](docs/chatgpt-sign-in.md).
+
 ## Configuration
 
-**Tools > Add-ons > Auto Image Occlusion > Config**
+**Tools > Add-ons > Anki Smart Occlusion > Config**
 
 ```json
 {

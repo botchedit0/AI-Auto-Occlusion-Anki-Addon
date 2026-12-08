@@ -27,6 +27,7 @@ pixel bounds and validate the provider's proposed groups before showing a
 preview. Anki 25.09's `MaskEditorAPI.addShapeGroup` preserves grouped rectangles
 under a single cloze. The native toolbar controls Hide All, Guess One, and
 Anki's Back Extra field persists approved education content on the note.
-Use Anki's native Add or Save action after staging changes.
+Use Anki's native Add action for new notes. Existing notes use the desktop
+editor’s normal field autosave after the user applies the preview.
 
 Native API reference: [Anki 25.09 image occlusion source](https://github.com/ankitects/anki/tree/25.09/ts/routes/image-occlusion).

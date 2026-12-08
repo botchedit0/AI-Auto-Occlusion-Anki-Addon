@@ -61,6 +61,14 @@ def handle_messages(handled, message, context):
     if not isinstance(message, str):
         return handled
 
+    if message.startswith("smartOcclusion") and not handled[0]:
+        from .smart_editor import handle_smart_message, prepare_extra
+
+        if message.startswith("smartOcclusionExtra:"):
+            return (True, prepare_extra(message.partition(":")[2], context))
+        if handle_smart_message(message, context):
+            return (True, None)
+
     if message.startswith(PREFIX_OCR):
         _process_ocr(message, context)
         return (True, None)

@@ -7,7 +7,9 @@
     "min_area_percent": 0.0001,
     "vertical_merge_factor": 0.8,
     "box_padding": 4,
-    "button_shortcut": "Ctrl+Shift+X"
+    "button_shortcut": "Ctrl+Shift+X",
+    "smart_provider": "mock",
+    "smart_instructions": ""
 }
 
 

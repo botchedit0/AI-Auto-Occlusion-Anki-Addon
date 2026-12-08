@@ -13,6 +13,8 @@ The JavaScript is injected every time an IO image loads, but the JS code
 itself is idempotent and handles re-injection gracefully.
 """
 
+from pathlib import Path
+
 from aqt import mw
 from aqt.editor import Editor
 from aqt.qt import QTimer
@@ -45,7 +47,8 @@ def on_mask_editor_image_loaded(editor: Editor, path_or_nid) -> None:
     # Build JavaScript once and cache it (config rarely changes)
     if _cached_js_code is None:
         config = mw.addonManager.getConfig(__name__) or {}
-        _cached_js_code = build_injection_javascript(config)
+        smart_js = Path(__file__).with_name("smart_editor.js").read_text(encoding="utf-8")
+        _cached_js_code = smart_js + "\n" + build_injection_javascript(config)
 
     # Short delay for Svelte components to hydrate after image loads
     # The hook fires when image.onload completes, but toolbar/canvas need

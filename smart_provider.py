@@ -114,9 +114,9 @@ class MockProvider:
                 continue
             used.add(answer)
             concepts.append({
-                "label": f"Recall \"{answer}\"",
+                "label": "Review the slide’s verb" if fixture else f"Recall \"{answer}\"",
                 "word_ids": ids,
-                "pearl": "Insulin lowers blood glucose by promoting uptake and storage." if fixture else "",
+                "pearl": "Insulin recruits GLUT4 in skeletal muscle and adipose tissue." if fixture else "",
                 "trap": "Glucagon raises blood glucose." if fixture else "",
                 "comparison": "",
                 "mnemonic": "",
