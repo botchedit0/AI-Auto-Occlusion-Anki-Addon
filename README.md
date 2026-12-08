@@ -3,12 +3,10 @@
 This is a fork of Auto Image Occlusion, originally created by BEST8OY. [Original add-on](https://github.com/BEST8OY/Auto-Image-Occlusion-Anki-Addon)
 
 Create editable occlusions in Anki’s native Image Occlusion editor (25.09+).
-The original one-click OCR tool and the Smart Occlusion prototype are both available.
-
-This fork was coded with AI assistance. Smart Occlusion is designed to use AI
-to help medical students turn lecture screenshots into study cards by selecting
-what to hide and grouping related masks. The current prototype demonstrates
-this workflow with a local mock provider.
+The original one-click OCR tool is available alongside conversational Smart Occlusion.
+This fork was developed with AI assistance. On the development branch, Smart Occlusion
+can send a screenshot and OCR geometry to a ChatGPT plan or a local Ollama vision model,
+then stage native mask edits for review.
 
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
@@ -50,7 +48,7 @@ brew install tesseract
 - macOS: `~/Library/Application Support/Anki2/addons21/`
 - Linux: `~/.local/share/Anki2/addons21/`
 
-Restart Anki. The addon is ready to use immediately with zero setup.
+Restart Anki after installation. The magic wand uses local OCR. Smart Occlusion also requires a configured vision provider.
 
 ## Usage
 
@@ -61,17 +59,20 @@ Restart Anki. The addon is ready to use immediately with zero setup.
 5. Adjust the generated occlusion boxes as needed
 6. Click **Add** to create your cards
 
-## Smart Occlusion prototype
+## Smart Occlusion on Windows
 
-1. In Anki’s native Image Occlusion editor, paste or load a screenshot and click **Smart Occlusion** beside the OCR controls.
-2. Review the proposed masks. Uncheck any concept you want to skip and explicitly approve each correction you want to include.
-3. Click **Apply to editor**. Review and edit the native shapes, then use Anki’s **Add** to create a new note. For an existing note, **Apply to editor** updates it through Anki’s normal field autosave. Use Anki’s ungroup action to adjust individual shapes in a group.
+For the first run, follow the [isolated Windows launcher and live acceptance checks](docs/local-testing.md).
+The regular profile and AnkiWeb are outside the test workflow.
 
-The prototype uses a local mock provider and requires neither an account nor an API key. It masks candidate OCR words and groups repeated instances. To preview a demo correction, use an image containing the deliberately false sample line **Insulin raises blood glucose**. Approved corrections and selected explanations go into the note’s **Back Extra** field. The source image stays intact.
+1. Paste a screenshot in **Add → Image Occlusion**. Open **Smart Occlusion → Settings → Continue with ChatGPT**.
+2. Authorize plan use, select a discovered vision model, and save. Manage this app’s credit permission under **ChatGPT Settings → Usage**. Each analysis and follow-up asks for approval before sending.
+3. Enter a study instruction and click **Analyze Image**. Ask a follow-up with **Modify Existing Masks**. You can drag or resize preview rectangles and undo a proposal before applying.
+4. Check desired corrections and pearls, then **Apply Changes → Close**. Use the regular native controls to adjust shapes, add tags and save. Identical answers can share a card. Existing non-rectangular shapes and rotated groups appear as protected context. AI-generated regions are rectangles.
+5. For local inference select **Local Ollama** in settings and discover installed vision models at the default loopback address.
 
-Use the settings button beside Smart Occlusion to see provider, authentication, and model status and to save custom instructions for future providers. The mock is deterministic and only supplies sample medical feedback for the fixture above. ChatGPT, Gemini, Ollama, and standard OpenAI API integrations are outside this prototype.
+The latest applied batch can be undone in the current image session before further manual mask changes. Editing starts from the current native rectangles and preserves existing group ordinals where available. Removing or combining a saved group prompts for confirmation. On existing notes Anki can autosave approved edits. Use the isolated collection until the [live checks](docs/local-testing.md) pass on your machine.
 
-See [local Anki testing](docs/local-testing.md) for the manual workflow and automated desktop smoke test. See the [architecture review](docs/architecture.md) and [official Sign in with ChatGPT investigation](docs/chatgpt-sign-in.md).
+[Authentication and usage details](docs/chatgpt-sign-in.md)
 
 ## Configuration
 

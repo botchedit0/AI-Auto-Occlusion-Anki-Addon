@@ -1,76 +1,36 @@
-# Test Smart Occlusion in desktop Anki
+# Test the Windows integration
 
-Use Anki 25.09 or later and install Tesseract with the English language data.
-The mock provider works locally without an API key or account.
+Close Anki normally. The following commands use the existing checkout, Anki executable and Tesseract installation. Run them in PowerShell.
 
-## Try it in a separate Anki profile
-
-Open a terminal in a checkout of the `smart-occlusion` branch. Close any running
-Anki instance before launching another data directory. On macOS or Linux, use
-the following commands with your installed Anki executable.
-
-```sh
-test_profile="$(mktemp -d)"
-addon="$test_profile/addons21/anki_smart_occlusion"
-mkdir -p "$addon"
-git archive HEAD | tar -xf - -C "$addon"
-anki -b "$test_profile"
+```powershell
+Set-Location 'D:\Development\AI-Auto-Occlusion-Anki-Addon'
+git status --short --branch
+git switch smart-occlusion
+git pull --ff-only origin smart-occlusion
+.\scripts\Start-IsolatedAnki.ps1
 ```
 
-You can also copy the branch files into
-`addons21/anki_smart_occlusion` within a dedicated Anki data directory on
-other platforms. Keep `manifest.json` and `__init__.py` at the root of
-that add-on folder.
+If Git reports conflicting local work or diverging commits, preserve those changes before updating. The launcher reports the executable, Tesseract version, regular preference file metadata and matching old temporary directories. A timestamp alone cannot establish whether the earlier reported warning affected regular preferences. Record the base path in any fresh error, and compare it with the launcher's printed test base.
 
-1. Take a screenshot of these two lines in a large, easy-to-read font. The
-   first line is deliberately inaccurate so the mock can demonstrate review.
+The launcher copies runtime files to an add-on folder in a separate base under `%LOCALAPPDATA%\AnkiSmartOcclusion\isolated-v1` and starts Anki with `-b`. It reuses that base for restart testing. Keep AnkiWeb signed out. The ChatGPT login in Smart Occlusion is independent from AnkiWeb. If startup reports a preferences or Qt WebEngine error, record its exact text and path before proceeding. Close Anki and preserve the test directory for diagnosis.
 
-   ```text
-   Insulin raises blood glucose
-   This also raises levels
-   ```
+## Live acceptance
 
-2. Open **Add**, choose **Image Occlusion**, and paste the screenshot.
-3. Click **Smart Occlusion** beside the original OCR controls. Check that the
-   preview shows both instances of “raises” in one group, a separate “levels”
-   mask, an educational note, and a correction with its checkbox cleared.
-4. Try **Cancel**, then reopen the preview. Choose whether to approve the
-   correction, and click **Apply to editor**. Check that the masks can be
-   selected in the native editor. Use Anki’s ungroup action to edit a single
-   rectangle within the group.
-5. Click **Add**. The note should have two cards in **Hide All, Guess One**
-   mode. The education text should appear on the card backs. The correction
-   should appear only when approved.
-6. On a fresh image, click the original OCR button to check that it still
-   adds editable rectangles.
+1. Check **Help → About** for the runtime version. Open **Add → Image Occlusion**, paste a lecture screenshot, and click **Smart Occlusion → Settings**.
+2. Select **ChatGPT plan → Add an account… → Continue with ChatGPT**. Complete the OpenAI consent flow in your system browser. The add-on discovers vision models. Choose one and click **Save**. If discovery needs another attempt, use **Discover vision models**.
+3. In **ChatGPT Settings → Usage**, select this app and disable credit access if you want included usage only. Back in Anki, type **Keep the anatomical labels visible and mask the functions. Hide duplicate answers on the same card.** Click **Analyze Image**. Read the per-request approval before sending.
+4. Compare the returned masks to your actual screenshot. With no changes applied yet, ask **Keep the first answer and remove its duplicate card.** Click **Modify Existing Masks**. Inspect the changed groups and try **Undo AI Changes**. Drag a preview rectangle or its lower-right handle to adjust it. Hover over a mask to see its ID and group for a precise follow-up.
+5. Check only the explanations you want in **Back Extra**. Click **Apply Changes**, then **Close**. Check native selection, move, resize, group and ungroup. Use Anki’s ordinary Tags control for your study tags. Click **Add**.
+6. Look up the note in **Browse**. Check note/card IDs, card count and Back Extra. Preview both sides, then review one card in the isolated deck. Check that duplicate answers are hidden and that the response and explanation match the image.
+7. Reopen that same note's mask editor, move a mask with a follow-up, and apply. Confirm the note ID, card ID and review count survive. Merging or removing an entire group can retire a card. Test the warning with an expendable note and cancel it before proceeding.
+8. Close Anki normally and run the launcher again. Confirm the saved account can discover models and analyze a second screenshot. Revoke or sign out to check recovery. If a genuine usage limit occurs, verify an error is shown and no fallback request is sent. Buying credits is unnecessary for this check.
+9. To test **Local Ollama**, start your existing Ollama service on Windows, choose that provider and discover installed vision models. Choose one and repeat the image and follow-up steps. The provider uses loopback, checks for local vision capability and never pulls models.
 
-For a lossless comparison with the clipboard image, enable Anki’s
-**Paste clipboard images as PNG** preference. Anki’s clipboard import can
-otherwise encode the image as JPEG before Smart Occlusion runs.
-
-## Repeatable checks
-
-The unit tests run without Anki.
+Desktop acceptance requires the actual account, machine and image. The repository tests exercise provider contracts, callbacks, signature checks, OCR geometry, validated edits and cancellation/error paths. Test fixtures in `tests/` are excluded from the live add-on.
 
 ```sh
 python -m unittest discover -s tests -v
+node --check smart_editor.js
 ```
 
-For the desktop smoke test, install the Anki 25.09 Python distribution in a
-separate Python environment, then run the test in a desktop session with
-Tesseract on your PATH.
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install "aqt==25.9"
-python tests/smoke_anki.py
-```
-
-The test copies the working add-on into a fresh data directory, prints its
-location, and drives the real Anki editor. It checks clipboard import, the
-toolbar, preview Cancel, legacy OCR, mock masks and education, selectable
-native groups, and actual Add operations with and without correction approval.
-It verifies card counts, card backs, Hide All, Guess One serialization, and
-the imported image in the test collection. The path it prints can be reopened
-with Anki’s `-b` option for inspection.
+The optional browser regression uses an existing Chromium installation, Playwright and Pillow with a test double for the native editor. The opt-in desktop fixture harness also needs an existing compatible Anki Python runtime. Neither fixture verifies live ChatGPT inference.

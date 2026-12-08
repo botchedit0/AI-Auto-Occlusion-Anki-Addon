@@ -17,4 +17,8 @@
 
 ## 3. Packaging & Installation
 - **`.ankiaddon` Format**: Standard ZIP containing addon source files directly at the archive root (e.g., `manifest.json`, `__init__.py`). Exclude `.git`, `__pycache__`, `libs/`, and existing `.ankiaddon` files.
-- **Local Anki Addon Directory**: When testing or updating installed addons, ensure files are synced directly to `~/.local/share/Anki2/addons21/<addon_id>/`.
+- **Local Anki Addon Directory**: Test native editor changes with a separate Anki base (`anki -b`). The Windows launcher uses the installed executable and a dedicated test add-on directory. Require user approval for production installation.
+
+## Smart Occlusion providers
+
+Keep all live inference in the authenticated ChatGPT or local Ollama provider. Put simulated responses in tests. Credentials, account stores, screenshots and collections stay outside Git. Preserve native cloze ordinals on edits and warn before an operation retires an existing card group. Run the Python regressions and check the JavaScript syntax before publishing branch changes. Distinguish contract tests from live authenticated and desktop acceptance.

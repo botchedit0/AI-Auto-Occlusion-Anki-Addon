@@ -81,3 +81,7 @@
 ```json
 { "button_shortcut": "Cmd+Alt+D" }
 ```
+
+## Smart Occlusion
+
+The Settings dialog saves the selected provider (`chatgpt` or `ollama`), a discovered vision model, and optional study instructions. Old mock-provider selections migrate to ChatGPT setup. Complete browser sign-in and select a model before using ChatGPT. Account tokens never belong in add-on configuration.

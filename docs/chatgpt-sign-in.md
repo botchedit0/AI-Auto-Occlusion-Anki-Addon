@@ -1,38 +1,11 @@
-# Official Sign in with ChatGPT investigation
+# ChatGPT account integration
 
-The cookbook documents dynamic client registration for open-source apps.
-Generate and persist a per-installation host UUID. Open the system browser
-with fresh state, nonce and PKCE values, and receive the authorization code
-on the documented loopback callback. Persist the issued client ID for the
-profile, exchange the code with the PKCE verifier, and verify the ID token's
-signature, issuer, audience and nonce. Use protected OS credential storage
-for tokens, separate profiles, and follow the official refresh, reconnect
-and logout lifecycle. Keep tokens out of the Anki webview and add-on config.
-The cookbook uses the official TypeScript SDK. For a Python/Qt app, evaluate
-a narrowly scoped bridge to that SDK against the add-on's packaging constraints.
+Smart Occlusion starts an OAuth public-client flow in the system browser. A fresh loopback listener receives the callback. Initial registration uses an installation identifier and `dynamic_agent_client`. Returning registrations reuse the issued client ID. The client checks state, PKCE, nonce, the signed ID token (OpenAI JWKS, issuer, audience, expiration and subject), and the plan-use scope. Account switching is available in Settings.
 
-The user must grant `chatgpt.tokens.use.direct` to use their plan. The cookbook
-describes eligible Plus and Pro accounts and mentions available credits in
-addition to included usage. Before enabling the provider, verify how the
-official flow enforces included-allowance-only usage for this app. This
-prototype makes no OAuth or inference request and cannot spend credits.
+The account store lives outside the add-on in the current Anki base. On Windows, Windows PowerShell calls .NET DPAPI with CurrentUser protection and the OS RSA implementation. On other systems the account file is owner-only and sign-in uses the host's cryptography module when available. Tokens stay in the Python process and protected local storage. A file lock serializes rotating refresh tokens within a base. Sign-out attempts OpenAI revocation and clears the local session.
 
-Use the profile's OAuth bearer token with `GET https://api.openai.com/v1/models`.
-Show only entries whose visibility is `list` and use their returned slugs.
-Use that same token for `POST https://api.openai.com/v1/responses` with
-`store: false` and `stream: true`. Require a terminal `response.completed`
-event. Surface incomplete responses, unavailable models and exhausted
-allowances without retrying with an API key or another provider.
+Model discovery and Responses use the selected registration's access token. The model picker filters the authenticated catalog for listed vision models. For catalogs without explicit input modalities the add-on recognizes the documented vision slugs gpt-6.1-sol and gpt-6.2-sol. Each HTTP inference includes the original image at native dimensions, OCR data, current masks and image-specific instructions. The client requests streamed, non-stored structured output and rejects incomplete or failed streams. There is no API-key route or automatic inference retry.
 
-The guide's example models, **gpt-6.1-sol** and **gpt-6.2-sol**, both list image
-input and Structured Outputs on their official model pages. This establishes
-model capabilities. Account authorization remains account-specific. Before
-shipping, verify the model appears in the signed-in account's catalog and
-complete a Responses stream using `input_image` and a strict
-`text.format` JSON schema with an eligible test account. This review did
-not make an authenticated request.
+OpenAI lets users choose whether an app can use credits after reaching plan limits. The published request contract does not specify an included-usage-only switch. Every ChatGPT inference requires explicit per-request approval. Manage credit access for this app in [ChatGPT usage settings](https://chatgpt.com/settings/usage). Cancelling a dispatched request discards its result and interrupts active stream reads. Usage already incurred remains subject to OpenAI's settings.
 
-Sources: [OpenAI cookbook](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt),
-[Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference),
-[GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
-[GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol).
+[Registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [Accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) · [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
