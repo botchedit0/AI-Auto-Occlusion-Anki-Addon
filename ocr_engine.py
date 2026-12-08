@@ -213,43 +213,9 @@ def perform_ocr(image_input, img_size=None, custom_merge_factor=None):
         except Exception:
             config = {}
 
-    tesseract_cmd = _get_tesseract_cmd(config)
-    if not tesseract_cmd:
-        system = platform.system()
-        if system == "Darwin":
-            hint = "Install via Homebrew: 'brew install tesseract' or MacPorts: 'sudo port install tesseract'."
-        elif system == "Windows":
-            hint = "Download Tesseract OCR installer from GitHub releases and install it, or configure 'tesseract_cmd'."
-        else:
-            hint = "Install via package manager: e.g. 'sudo apt install tesseract-ocr'."
-        raise RuntimeError(
-            f"Tesseract OCR binary was not found.\n{hint}\n"
-            "If Tesseract is installed in a custom location, configure 'tesseract_cmd' in Tools > Add-ons > Config."
-        )
-
-    temp_path = None
+    tesseract_cmd = _require_tesseract(config)
     try:
-        if isinstance(image_input, (bytes, bytearray)):
-            if not img_size or img_size[0] <= 0 or img_size[1] <= 0:
-                img_size = _get_image_dimensions(image_input)
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-                tmp.write(image_input)
-                temp_path = tmp.name
-            image_path = temp_path
-        elif isinstance(image_input, str):
-            image_path = image_input
-            if not img_size or img_size[0] <= 0 or img_size[1] <= 0:
-                with open(image_path, "rb") as f:
-                    img_size = _get_image_dimensions(f.read())
-        else:
-            raise ValueError(f"Unsupported image input type: {type(image_input)}")
-
-        lang = config.get("tesseract_lang", "eng")
-        psm = config.get("psm", 12)
-
-        tsv_text = _run_tesseract(tesseract_cmd, image_path, lang=lang, psm=psm)
-        data = _parse_tsv_to_dict(tsv_text)
-
+        data, img_size = _recognize(image_input, img_size, config, tesseract_cmd)
         lines = _parse_and_clean_lines(data, img_size, config)
 
         if custom_merge_factor is not None:
@@ -272,6 +238,49 @@ def perform_ocr(image_input, img_size=None, custom_merge_factor=None):
         traceback.print_exc()
         raise RuntimeError(f"OCR detection error: {e}") from e
 
+
+def _require_tesseract(config):
+    tesseract_cmd = _get_tesseract_cmd(config)
+    if not tesseract_cmd:
+        system = platform.system()
+        if system == "Darwin":
+            hint = "Install via Homebrew: 'brew install tesseract' or MacPorts: 'sudo port install tesseract'."
+        elif system == "Windows":
+            hint = "Download Tesseract OCR installer from GitHub releases and install it, or configure 'tesseract_cmd'."
+        else:
+            hint = "Install via package manager: e.g. 'sudo apt install tesseract-ocr'."
+        raise RuntimeError(
+            f"Tesseract OCR binary was not found.\n{hint}\n"
+            "If Tesseract is installed in a custom location, configure 'tesseract_cmd' in Tools > Add-ons > Config."
+        )
+
+    return tesseract_cmd
+
+
+def _recognize(image_input, img_size, config, tesseract_cmd=None):
+    """Run one TSV pass and return coordinates in the original pixel space."""
+    tesseract_cmd = tesseract_cmd or _require_tesseract(config)
+    temp_path = None
+    try:
+        if isinstance(image_input, (bytes, bytearray)):
+            if not img_size or img_size[0] <= 0 or img_size[1] <= 0:
+                img_size = _get_image_dimensions(image_input)
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                temp_path = tmp.name
+                tmp.write(image_input)
+            image_path = temp_path
+        elif isinstance(image_input, str):
+            image_path = image_input
+            if not img_size or img_size[0] <= 0 or img_size[1] <= 0:
+                with open(image_path, "rb") as f:
+                    img_size = _get_image_dimensions(f.read())
+        else:
+            raise ValueError(f"Unsupported image input type: {type(image_input)}")
+
+        lang = config.get("tesseract_lang", "eng")
+        psm = config.get("psm", 12)
+
+        return _parse_tsv_to_dict(_run_tesseract(tesseract_cmd, image_path, lang=lang, psm=psm)), img_size
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
