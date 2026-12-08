@@ -5,6 +5,9 @@ Automatically detect text regions in images and create Image Occlusion shapes wi
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
+fork of https://github.com/BEST8OY/Auto-Image-Occlusion-Anki-Addon
+**credits go to Best8oy and his work. I just added some AI help**
+
 ## Features
 
 - One-click text detection via magic wand button in the IO toolbar
