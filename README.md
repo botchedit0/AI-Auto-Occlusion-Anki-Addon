@@ -5,8 +5,6 @@ Automatically detect text regions in images and create Image Occlusion shapes wi
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
-**Inspired by** [logseq-anki-sync](https://github.com/debanjandhar12/logseq-anki-sync)
-
 ## Features
 
 - One-click text detection via magic wand button in the IO toolbar
