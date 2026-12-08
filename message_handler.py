@@ -62,8 +62,10 @@ def handle_messages(handled, message, context):
         return handled
 
     if message.startswith("smartOcclusion") and not handled[0]:
-        from .smart_editor import handle_smart_message, prepare_extra
+        from .smart_editor import handle_smart_message, prepare_extra, editor_info
 
+        if message == "smartOcclusionInfo":
+            return (True, editor_info(context))
         if message.startswith("smartOcclusionExtra:"):
             return (True, prepare_extra(message.partition(":")[2], context))
         if handle_smart_message(message, context):

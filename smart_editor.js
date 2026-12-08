@@ -2,8 +2,6 @@
     "use strict";
     if (window.SmartOcclusion) return;
 
-    let pending;
-    let preview;
     let nextRequest = 0;
 
     function element(tag, text) {
@@ -17,188 +15,6 @@
         node.type = "button";
         node.addEventListener("click", action);
         return node;
-    }
-
-    function addButtons(container) {
-        const smart = button("Smart Occlusion", () => analyze(smart));
-        smart.className = "top-tool-icon-button";
-        smart.style.width = "auto";
-        smart.style.whiteSpace = "nowrap";
-        const settings = button("⚙", () => pycmd("smartOcclusionSettings"));
-        settings.className = "top-tool-icon-button";
-        settings.title = "Smart Occlusion settings";
-        settings.setAttribute("aria-label", settings.title);
-        container.append(smart, settings);
-    }
-
-    function currentImage() {
-        return document.getElementById("image");
-    }
-
-    function sameImage(request) {
-        return currentImage() === request.image && request.image.src === request.src
-            && globalThis.canvas === request.canvas && globalThis.maskEditor === request.editor
-            && request.image.isConnected;
-    }
-
-    function analyze(trigger) {
-        if (pending || preview) return;
-        const image = currentImage();
-        if (!image?.complete || !image.naturalWidth || !globalThis.maskEditor || !globalThis.canvas) {
-            alert("Load a screenshot in Anki’s Image Occlusion editor first.");
-            return;
-        }
-
-        const bitmap = element("canvas");
-        bitmap.width = image.naturalWidth;
-        bitmap.height = image.naturalHeight;
-        try {
-            bitmap.getContext("2d").drawImage(image, 0, 0);
-            const imageData = bitmap.toDataURL("image/png");
-            const id = Date.now().toString(36) + "-" + (++nextRequest).toString(36);
-            pending = {
-                id, image, src: image.src, canvas: globalThis.canvas, editor: globalThis.maskEditor,
-                trigger, imageData,
-                timeout: setTimeout(() => receive({requestId: id, error: "Analysis timed out."}), 45000),
-            };
-            trigger.disabled = true;
-            trigger.textContent = "Analyzing…";
-            pycmd("smartOcclusion:" + id + ":" + JSON.stringify({imageData}));
-        } catch {
-            if (pending) {
-                receive({requestId: pending.id, error: "Could not read the screenshot."});
-            } else {
-                alert("Could not read the screenshot.");
-            }
-        }
-    }
-
-    function receive(result) {
-        if (!pending || pending.id !== result.requestId) return;
-        const request = pending;
-        pending = undefined;
-        clearTimeout(request.timeout);
-        request.trigger.disabled = false;
-        request.trigger.textContent = "Smart Occlusion";
-        if (!sameImage(request)) return;
-        if (result.error) {
-            alert(result.error);
-            return;
-        }
-        if (result.width !== request.image.naturalWidth || result.height !== request.image.naturalHeight) {
-            alert("The screenshot dimensions changed. Run Smart Occlusion again.");
-            return;
-        }
-        showPreview(request, result);
-    }
-
-    function choice(text, checked) {
-        const label = element("label");
-        const input = element("input");
-        input.type = "checkbox";
-        input.checked = checked;
-        label.append(input, document.createTextNode(" " + text));
-        return {label, input};
-    }
-
-    function overlaps(a, b) {
-        return a.left < b.left + b.width && a.left + a.width > b.left
-            && a.top < b.top + b.height && a.top + a.height > b.top;
-    }
-
-    function education(concept) {
-        const fields = [
-            ["Step 1 pearl", concept.pearl], ["Testing trap", concept.trap],
-            ["Comparison", concept.comparison], ["Mnemonic", concept.mnemonic],
-        ];
-        return fields.filter(([, text]) => text).map(([name, text]) => name + ": " + text);
-    }
-
-    function showPreview(request, result) {
-        const dialog = element("dialog");
-        preview = dialog;
-        dialog.setAttribute("aria-label", "Smart Occlusion preview");
-        dialog.style.cssText = "width:min(740px,90vw);max-height:85vh;overflow:auto;"
-            + "background:var(--canvas,Canvas);color:var(--fg,CanvasText);border:1px solid currentColor;";
-        dialog.append(element("h2", "Smart Occlusion preview"), element("p",
-            "Local mock. Review the masks and approve any corrections you want in Back Extra."));
-        const figure = element("div");
-        figure.style.cssText = "position:relative;";
-        const image = element("img");
-        image.src = request.imageData;
-        image.alt = "Screenshot with proposed masks";
-        image.style.cssText = "display:block;width:100%;";
-        figure.append(image);
-        dialog.append(figure);
-
-        const existing = request.editor.getShapes().flat();
-        const concepts = result.concepts.map(concept => {
-            const masks = concept.masks.map(mask => ({
-                left: mask.left / result.width, top: mask.top / result.height,
-                width: mask.width / result.width, height: mask.height / result.height,
-            }));
-            const blocked = masks.some(mask => existing.some(shape => overlaps(mask, shape)));
-            const {label, input} = choice(concept.label + (blocked ? " (overlaps an existing mask)" : ""), !blocked);
-            input.disabled = blocked;
-            const row = element("div");
-            row.append(label);
-            for (const line of education(concept)) row.append(element("div", line));
-            dialog.append(row);
-
-            for (const mask of masks) {
-                const box = element("span");
-                box.style.cssText = "position:absolute;box-sizing:border-box;background:#ffdd54;"
-                    + "border:1px solid #75621a;pointer-events:none;";
-                for (const [property, fraction] of Object.entries(mask)) {
-                    box.style[property] = fraction * 100 + "%";
-                }
-                box.hidden = !input.checked;
-                input.addEventListener("change", () => { box.hidden = !input.checked; });
-                figure.append(box);
-            }
-            return {concept, masks, input};
-        });
-        if (!concepts.length) dialog.append(element("p", "The mock found no candidate masks."));
-
-        const corrections = result.corrections.map(correction => {
-            const row = element("div");
-            const {label, input} = choice("Approve correction", false);
-            row.append(element("p", "Slide: " + correction.original),
-                element("p", "Correction: " + correction.correction), label);
-            dialog.append(row);
-            return {correction, input};
-        });
-
-        function dismiss() {
-            dialog.close();
-            dialog.remove();
-            if (preview === dialog) preview = undefined;
-        }
-
-        const status = element("p");
-        status.setAttribute("role", "status");
-        const apply = button("Apply to editor", async () => {
-            const selected = concepts.filter(entry => entry.input.checked);
-            const approved = corrections.filter(entry => entry.input.checked).map(entry => entry.correction);
-            apply.disabled = true;
-            cancel.disabled = true;
-            try {
-                await applyPreview(request, selected, approved);
-                dismiss();
-            } catch (error) {
-                status.textContent = error.message;
-                apply.disabled = false;
-                cancel.disabled = false;
-            }
-        });
-        const cancel = button("Cancel", dismiss);
-        dialog.append(status, cancel, apply);
-        dialog.addEventListener("cancel", event => {
-            if (apply.disabled) event.preventDefault();
-        });
-        dialog.addEventListener("close", dismiss);
-        document.body.append(dialog);
-        dialog.showModal();
     }
 
     async function selectHideAll() {
@@ -225,75 +41,408 @@
         if (menu.classList.contains("show")) mode.click();
     }
 
-    async function applyPreview(request, selected, approved) {
-        if (!sameImage(request)) throw new Error("The image changed. Run Smart Occlusion again.");
-        if (!selected.length && !approved.length) throw new Error("Select a mask or approve a correction.");
-        const {canvas, editor} = request;
-        const existing = editor.getShapes();
-        if (!selected.length && !existing.length) {
-            throw new Error("Select at least one mask before adding a correction to this note.");
-        }
-        if (selected.some(({masks}) => masks.some(mask => existing.flat().some(shape => overlaps(mask, shape))))) {
-            throw new Error("A selected mask now overlaps an existing mask. Run Smart Occlusion again.");
-        }
-        const bounding = canvas.getObjects().find(object => object.id === "boundingBox");
-        if (!bounding || typeof editor.addShapeGroup !== "function") {
-            throw new Error("This Anki editor does not expose native grouped masks.");
-        }
+    let current;
+    let serial = 0;
+    const identity = new WeakMap();
+    const groupIds = new WeakMap();
 
-        const extraLines = selected.flatMap(({concept}) => {
-            const lines = education(concept);
-            return lines.length ? [concept.label, ...lines] : [];
-        });
-        for (const correction of approved) {
-            extraLines.push("Correction: " + correction.correction + " (Slide: " + correction.original + ")");
-        }
-        if (typeof globalThis.saveOcclusions !== "function" || typeof globalThis.saveNow !== "function") {
-            throw new Error("This Anki editor does not expose native field synchronization.");
-        }
-        globalThis.saveNow();
-        let fields;
-        if (extraLines.length) {
-            if (typeof globalThis.setFields !== "function" || typeof globalThis.getNoteId !== "function") {
-                throw new Error("Could not find Anki’s Back Extra field.");
-            }
-            const payload = JSON.stringify({lines: extraLines, noteId: String(globalThis.getNoteId())});
-            const result = await new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => reject(new Error("Back Extra request timed out.")), 5000);
-                pycmd("smartOcclusionExtra:" + payload, result => {
-                    clearTimeout(timeout);
-                    resolve(result);
-                });
+    function bridge(command) {
+        return new Promise((resolve, reject) => {
+            const deadline = setTimeout(() => reject(new Error("Anki did not respond.")), 10000);
+            pycmd(command, value => {
+                clearTimeout(deadline);
+                if (value?.error) reject(new Error(value.error));
+                else resolve(value);
             });
-            if (!result?.fields) throw new Error(result?.error || "Could not update Back Extra.");
-            fields = result.fields;
+        });
+    }
+
+    function keyFor(object) {
+        if (!identity.has(object)) identity.set(object, "native-" + (++serial));
+        return identity.get(object);
+    }
+
+    function currentImage() {
+        return document.getElementById("image");
+    }
+
+    function isCurrent(s) {
+        return s === current && currentImage() === s.image && s.image.isConnected
+            && s.image.src === s.src && globalThis.canvas === s.canvas
+            && globalThis.maskEditor === s.editor && globalThis.getNoteId?.() === s.noteId;
+    }
+
+    function snapshot(s) {
+        const objects = s.canvas.getObjects().filter(o => o.id !== "boundingBox"
+            && o.fill !== "transparent" && o.width >= 5 && o.height >= 5
+            && ["rect", "group", "ellipse", "polygon", "i-text"].includes(o.type));
+        const shapeGroups = s.editor.getShapes();
+        if (objects.length !== shapeGroups.length) throw new Error("Could not match the native mask layout.");
+        const masks = [], groups = new Map();
+        objects.forEach((object, i) => {
+            const shapes = [shapeGroups[i]].flat();
+            const children = object.type === "group" ? object.getObjects() : [object];
+            if (children.length !== shapes.length) throw new Error("Nested native groups require manual editing.");
+            const ordinal = shapes[0].ordinal;
+            const group = groupIds.get(object) || (ordinal > 0 ? "card-" + ordinal : "group-" + keyFor(object));
+            if (groups.has(group)) throw new Error("A native card appears in multiple canvas groups. Use manual editing.");
+            groups.set(group, {object, ordinal});
+            const locked = children.some((o,j) => o.type !== "rect" || shapes[j].angle
+                || shapes[j].ordinal === 0 || shapes[j].left < 0 || shapes[j].top < 0)
+                || Boolean(object.angle);
+            shapes.forEach((shape,j) => {
+                const mask = {id:keyFor(children[j]), group, locked,
+                    box:[shape.left, shape.top, shape.width ?? 2 * (shape.rx || 0),
+                         shape.height ?? 2 * (shape.ry || 0)]};
+                if (locked) {
+                    mask.native = Object.fromEntries(Object.entries(shape).filter(([k]) => k !== "id"));
+                    mask.type = children[j].type;
+                }
+                masks.push(mask);
+            });
+        });
+        return {masks, groups};
+    }
+
+    function same(a, b) {
+        return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    function buckets(masks) {
+        const groups = new Map();
+        for (const mask of masks) {
+            if (!groups.has(mask.group)) groups.set(mask.group, []);
+            groups.get(mask.group).push(mask);
         }
-        if (!sameImage(request)) throw new Error("The image changed. Run Smart Occlusion again.");
-        await selectHideAll();
-        if (!sameImage(request)) throw new Error("The image changed. Run Smart Occlusion again.");
-        const original = new Set(canvas.getObjects());
+        return groups;
+    }
+
+    function assertFresh(s) {
+        if (!isCurrent(s) || !same(snapshot(s).masks, s.baseline.masks)) {
+            throw new Error("The image or native masks changed. Close and reopen Smart Occlusion.");
+        }
+    }
+
+    function editRectangle(s, region, mask) {
+        region.style.cursor = "move";
+        region.style.touchAction = "none";
+        const handle = element("i");
+        handle.setAttribute("aria-label", "Resize rectangle");
+        handle.style.cssText = "position:absolute;right:0;bottom:0;width:10px;height:10px;background:#765;cursor:nwse-resize";
+        region.append(handle);
+        region.onpointerdown = event => {
+            if (event.button !== 0 || s.applying || s.pending) return;
+            event.preventDefault();
+            region.setPointerCapture(event.pointerId);
+            const area = s.figure.getBoundingClientRect();
+            const [x,y,w,h] = mask.box;
+            const startX = event.clientX, startY = event.clientY;
+            const resize = event.target === handle;
+            let box = mask.box;
+            const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
+            region.onpointermove = move => {
+                const dx = (move.clientX - startX)/area.width, dy = (move.clientY - startY)/area.height;
+                box = resize ? [x,y,clamp(w+dx,0.005,1-x),clamp(h+dy,0.005,1-y)]
+                    : [clamp(x+dx,0,1-w),clamp(y+dy,0,1-h),w,h];
+                const [left,top,width,height] = box;
+                Object.assign(region.style, {left:left*100+"%",top:top*100+"%",width:width*100+"%",height:height*100+"%"});
+            };
+            region.onpointercancel = () => render(s);
+            region.onpointerup = () => {
+                if (!same(box, mask.box)) {
+                    s.proposals.push({before:s.draft, notes:[], historyLength:s.history.length});
+                    s.draft = s.draft.map(m => m.id === mask.id ? {...m, box} : m);
+                    s.status.textContent = "Rectangle adjusted. Apply to save in Anki.";
+                }
+                render(s);
+            };
+        };
+    }
+
+    function render(s) {
+        const busy = Boolean(s.pending || s.applying);
+        s.run.disabled = busy;
+        s.modify.disabled = busy || !s.draft.length;
+        s.cancel.disabled = !s.pending;
+        s.apply.disabled = busy || !s.proposals.length;
+        s.undo.disabled = busy || (!s.proposals.length && !s.applied);
+        s.close.disabled = Boolean(s.applying);
+        s.input.disabled = busy;
+        s.settings.disabled = busy;
+        for (const old of s.figure.querySelectorAll("span")) old.remove();
+        for (const mask of s.draft) {
+            if (mask.locked) continue;
+            const region = element("span");
+            region.title = mask.id + " · " + mask.group;
+            const [x,y,w,h] = mask.box;
+            Object.assign(region.style, {position:"absolute", boxSizing:"border-box", border:"1px solid #64521f",
+                background:"rgba(255,209,75,.72)", left:x*100+"%", top:y*100+"%", width:w*100+"%", height:h*100+"%"});
+            if (!busy) editRectangle(s, region, mask);
+            s.figure.append(region);
+        }
+        s.education.replaceChildren();
+        for (const proposal of s.proposals) {
+            for (const entry of proposal.notes) {
+                const row = element("label");
+                row.style.display = "block";
+                const check = element("input");
+                check.type = "checkbox";
+                check.checked = entry.approved;
+                check.onchange = () => { entry.approved = check.checked; };
+                row.append(check, document.createTextNode(" " + entry.text));
+                s.education.append(row);
+            }
+        }
+    }
+
+    async function connection(s) {
+        s.info = await bridge("smartOcclusionInfo");
+        s.status.textContent = s.info.model ? s.info.provider + " · " + s.info.model
+            : "Open Settings to connect a provider and choose a vision model.";
+    }
+
+    function cancel(s) {
+        if (!s.pending) return;
+        pycmd("smartOcclusionCancel:" + s.pending.id);
+        s.status.textContent = "Cancelling request…";
+        s.pending.cancelled = true;
+        s.cancel.disabled = true;
+    }
+
+    function run(s) {
         try {
-            for (const {masks} of selected) {
-                const shapes = masks.map(mask => new editor.Rectangle(mask));
-                if (shapes.length === 1) editor.addShape(bounding, shapes[0]);
-                else editor.addShapeGroup(bounding, shapes);
+            assertFresh(s);
+            if (!s.info.model) throw new Error("Open Settings and choose a vision model.");
+            const instruction = s.input.value.trim();
+            if (!instruction) throw new Error("Enter an instruction for this image.");
+            const bitmap = element("canvas");
+            bitmap.width = s.image.naturalWidth;
+            bitmap.height = s.image.naturalHeight;
+            bitmap.getContext("2d").drawImage(s.image, 0, 0);
+            const id = Date.now().toString(36) + "-" + (++nextRequest).toString(36);
+            s.pending = {id, instruction};
+            s.status.textContent = "Analyzing image…";
+            render(s);
+            pycmd("smartOcclusion:" + id + ":" + JSON.stringify({imageData:bitmap.toDataURL("image/png"),
+                masks:s.draft, history:s.history.slice(-24), instruction}));
+        } catch (e) { s.pending = null; s.status.textContent = e.message; render(s); }
+    }
+
+    function receive(result) {
+        const s = current;
+        if (!s?.pending || s.pending.id !== result.requestId) return;
+        const pending = s.pending;
+        s.pending = null;
+        if (!isCurrent(s)) return;
+        try {
+            assertFresh(s);
+            if (pending.cancelled) throw new Error("Analysis cancelled.");
+            if (result.error) throw new Error(result.error);
+            const notes = [
+                ...result.corrections.map(c => "Correction: " + c.correction + " (Slide: " + c.original + ")"),
+                ...result.pearls.map(p => "Step 1 pearl: " + p), ...result.extra,
+            ].map(text => ({text, approved:false}));
+            s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
+            s.draft = result.masks;
+            s.history.push({instruction:pending.instruction, operations:result.changes,
+                noteSuggestions:notes.map(n => n.text)});
+            s.input.value = "";
+            s.status.textContent = result.changes.length + " proposed edits · "
+                + new Set(s.draft.filter(m => !m.locked).map(m => m.group)).size + " editable card groups";
+        } catch (e) { s.status.textContent = e.message; }
+        render(s);
+    }
+
+    async function extra(s, payload) {
+        if (!payload) return null;
+        await globalThis.saveNow();
+        assertFresh(s);
+        const meta = s.info.modern ? {info:globalThis.getNoteInfo()} : {noteId:String(s.noteId)};
+        return bridge("smartOcclusionExtra:" + JSON.stringify({...meta, ...payload}));
+    }
+
+    function fields(s, pairs) {
+        if (s.info.modern || globalThis.setFields.length >= 2) {
+            globalThis.setFields(pairs.map(p => p[0]), pairs.map(p => p[1]));
+        } else globalThis.setFields(pairs);
+    }
+
+    async function apply(s) {
+        assertFresh(s);
+        s.info = await bridge("smartOcclusionInfo");
+        assertFresh(s);
+        const from = buckets(s.baseline.masks), to = buckets(s.draft);
+        const lost = [...from.keys()].filter(k => !to.has(k));
+        if (s.info.saved && from.size && !to.size)
+            throw new Error("This edit would remove every mask from a saved note. Keep a card group or cancel.");
+        if (s.info.saved && lost.length && !confirm("Removing or combining these card groups may retire "
+            + "existing cards and affect access to their review history: " + lost.join(", ") + ". Apply anyway?")) return;
+        const lines = s.proposals.flatMap(p => p.notes).filter(n => n.approved).map(n => n.text);
+        const changed = [...new Set([...from.keys(), ...to.keys()])].filter(k => !same(from.get(k), to.get(k)));
+        if (!changed.length && !lines.length) throw new Error("No mask edits or approved explanations to apply.");
+        const updates = await extra(s, lines.length ? {lines} : null);
+        assertFresh(s);
+        const bounding = s.canvas.getObjects().find(o => o.id === "boundingBox" || o.fill === "transparent");
+        if (!bounding) throw new Error("Cannot locate native image bounds.");
+        const reserved = [...s.info.reserved, ...[...s.baseline.groups.values()].map(g => g.ordinal || 0)];
+        let next = Math.max(0, ...reserved);
+        // Assign ordinals above existing card numbers, including empty cards in the collection.
+        const ordinals = new Map([...s.baseline.groups].map(([k,g]) => [k,g.ordinal]));
+        const original = s.canvas.getObjects().slice();
+        if (!s.info.saved && !from.size && changed.length) await selectHideAll();
+        assertFresh(s);
+        try {
+            s.canvas.discardActiveObject();
+            for (const id of changed) {
+                if (from.has(id)) s.canvas.remove(s.baseline.groups.get(id).object);
+                const group = to.get(id);
+                if (!group) continue;
+                const ordinal = ordinals.get(id) ?? ++next;
+                const shapes = group.map(m => {
+                    const [left,top,width,height] = m.box;
+                    return new s.editor.Rectangle({left,top,width,height,ordinal});
+                });
+                if (shapes.length === 1) s.editor.addShape(bounding, shapes[0]);
+                else s.editor.addShapeGroup(bounding, shapes);
+                const object = s.canvas.getObjects().at(-1);
+                groupIds.set(object, id);
+                const children = shapes.length === 1 ? [object] : object.getObjects();
+                children.forEach((o,i) => identity.set(o, group[i].id));
             }
-            editor.redraw();
-            if (fields) {
-                globalThis.setFields(fields);
-                globalThis.saveNow();
-            }
-            // Native addShape/addShapeGroup do not dispatch the desktop save event.
+            const result = snapshot(s);
+            if (result.masks.length !== s.draft.length) throw new Error("Some masks were too small for the native editor.");
+            if (updates) fields(s, updates.fields);
+            s.editor.redraw();
             globalThis.saveOcclusions();
-            globalThis.saveNow();
+            await globalThis.saveNow();
+            s.applied = {original, undoExtra:updates?.undo, historyLength:s.proposals[0].historyLength};
+            s.baseline = snapshot(s);
+            s.draft = s.baseline.masks;
+            s.proposals = [];
+            s.status.textContent = "Applied to the native editor.";
         } catch (error) {
-            for (const object of canvas.getObjects()) {
-                if (!original.has(object)) canvas.remove(object);
+            restore(s, original);
+            if (updates) {
+                const pairs = updates.fields.map(([k,v]) => [k,v]);
+                pairs[updates.index][1] = updates.undo[0];
+                fields(s, pairs);
             }
-            editor.redraw();
+            globalThis.saveOcclusions();
+            await globalThis.saveNow();
             throw error;
         }
     }
 
-    window.SmartOcclusion = {addButtons, receive};
+    function restore(s, objects) {
+        const currentObjects = s.canvas.getObjects().slice();
+        for (const o of currentObjects) if (!objects.includes(o)) s.canvas.remove(o);
+        objects.forEach((o,i) => {
+            if (!currentObjects.includes(o)) s.canvas.insertAt(o, i, false);
+        });
+        s.editor.redraw();
+    }
+
+    async function undo(s) {
+        assertFresh(s);
+        if (s.proposals.length) {
+            const removed = s.proposals.pop();
+            s.history.length = removed.historyLength;
+            s.draft = removed.before;
+        } else if (s.applied) {
+            if (s.info.saved && !confirm("Undo these native edits? Any newly generated cards may be retired.")) return;
+            const record = s.applied;
+            const updates = await extra(s, record.undoExtra ? {undo:record.undoExtra} : null);
+            assertFresh(s);
+            restore(s, record.original);
+            if (updates) fields(s, updates.fields);
+            globalThis.saveOcclusions();
+            await globalThis.saveNow();
+            s.baseline = snapshot(s);
+            s.draft = s.baseline.masks;
+            s.history.length = record.historyLength;
+            s.applied = null;
+        }
+        s.status.textContent = "Undid the last AI change.";
+    }
+
+    async function commit(s, action) {
+        s.applying = true;
+        render(s);
+        try { await action(s); } catch (e) { s.status.textContent = e.message; }
+        finally { s.applying = false; render(s); }
+    }
+
+    async function openPanel() {
+        const image = currentImage();
+        if (!image?.complete || !image.naturalWidth || !globalThis.maskEditor) {
+            alert("Load an image in Anki’s Image Occlusion editor first."); return;
+        }
+        if (current && isCurrent(current)) {
+            if (!current.dialog.open) {
+                const fresh = snapshot(current);
+                if (!same(fresh.masks, current.baseline.masks)) {
+                    current.baseline = fresh; current.draft = fresh.masks;
+                    current.applied = null; current.proposals = [];
+                }
+                await connection(current);
+                render(current); current.dialog.showModal();
+            }
+            return;
+        }
+        if (current) { cancel(current); current.dialog.remove(); }
+        const s = {image, src:image.src, canvas:globalThis.canvas, editor:globalThis.maskEditor,
+            noteId:globalThis.getNoteId?.(), history:[], proposals:[]};
+        current = s;
+        s.dialog = element("dialog");
+        s.dialog.setAttribute("aria-label", "Smart Occlusion");
+        s.dialog.style.cssText = "width:min(720px,86vw);max-height:85vh;overflow:auto;background:Canvas;color:CanvasText";
+        s.baseline = snapshot(s);
+        s.draft = s.baseline.masks;
+        s.figure = element("div");
+        s.figure.style.cssText = "position:relative;width:fit-content;max-width:100%;margin:auto";
+        const img = element("img"); img.src = s.src; img.alt = "Proposed occlusions";
+        img.style.cssText = "max-width:100%;max-height:43vh;display:block";
+        s.figure.append(img);
+        s.input = element("textarea");
+        s.input.maxLength = 4000;
+        s.input.setAttribute("aria-label","Instructions for this image");
+        s.input.style.cssText = "width:98%;margin:8px 0";
+        s.input.value = "Occlude this slide for Step 1.";
+        s.input.placeholder = "For example, keep the structures visible and hide only their labels.";
+        s.status = element("p"); s.status.setAttribute("role","status");
+        s.education = element("div");
+        s.settings = button("Settings", async () => {
+            await new Promise(resolve => pycmd("smartOcclusionSettings", resolve));
+            await connection(s);
+        });
+        s.run = button("Analyze Image", () => run(s));
+        s.modify = button("Modify Existing Masks", () => run(s));
+        s.cancel = button("Cancel request", () => cancel(s));
+        s.apply = button("Apply Changes", () => commit(s, apply));
+        s.undo = button("Undo AI Changes", () => commit(s, undo));
+        s.close = button("Close", () => s.dialog.close());
+        s.dialog.append(s.settings, s.status, s.figure, s.input, s.run, s.modify, s.cancel,
+            element("h4","Save approved explanations to Back Extra"), s.education, s.undo, s.apply, s.close);
+        s.dialog.oncancel = event => { if (s.applying) event.preventDefault(); };
+        s.dialog.onclose = () => { if (s.pending) cancel(s); };
+        document.body.append(s.dialog);
+        await connection(s);
+        render(s); s.dialog.showModal();
+    }
+
+    function addButtons(container) {
+        const smart = button("Smart Occlusion", () => openPanel().catch(e => alert(e.message)));
+        smart.className = "top-tool-icon-button";
+        smart.style.cssText = "width:auto;white-space:nowrap";
+        container.append(smart);
+    }
+
+    function resetImage() {
+        if (current) {
+            cancel(current);
+            current.dialog.remove();
+            current = null;
+        }
+    }
+    window.SmartOcclusion = {addButtons, receive, resetImage};
 })();

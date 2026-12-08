@@ -1,140 +1,147 @@
-"""Anki bridge for Smart Occlusion requests and local provider settings."""
-
+"""Anki task and native field bridge. Credentials never enter the webview."""
 import html
 import json
 import re
 from subprocess import TimeoutExpired
+from threading import Event
 
 from aqt import mw
 from aqt.editor import Editor
-from aqt.qt import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit,
-)
-from aqt.utils import showWarning
+from aqt.utils import askUser
 
 from .smart_analysis import MAX_MESSAGE_LENGTH, analyze_image
+from .smart_session import Store
+from .smart_settings import settings, show_settings
 
+try:
+    from aqt.editor import NewEditor
+except ImportError:
+    NewEditor = Editor
 
-ANALYZE = "smartOcclusion:"
-SETTINGS = "smartOcclusionSettings"
-_pending = set()
+EDITORS = (Editor, NewEditor)
+_pending = {}
 
 
 def handle_smart_message(message, editor):
-    if not isinstance(editor, Editor):
+    if not isinstance(editor, EDITORS):
         return False
-    if message == SETTINGS:
+    web = editor.web
+    key = id(web)
+    if message == "smartOcclusionSettings":
         show_settings(editor)
         return True
-    if not message.startswith(ANALYZE):
-        return False
-
-    request_id, separator, payload = message[len(ANALYZE):].partition(":")
-    if not separator or not re.fullmatch(r"[a-z0-9-]{1,64}", request_id):
+    if message.startswith("smartOcclusionCancel:"):
+        entry = _pending.get(key)
+        if entry and entry[0] == message.partition(":")[2]:
+            entry[1].set()
         return True
-    web = editor.web
+    if not message.startswith("smartOcclusion:"):
+        return False
+    request_id, separator, payload = message.partition(":")[2].partition(":")
+    if not separator:
+        return True
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", request_id):
+        return True
 
     def send(result):
-        reply = json.dumps(dict(result, requestId=request_id))
         try:
-            web.eval(f"window.SmartOcclusion?.receive({reply})")
+            web.eval("window.SmartOcclusion?.receive(" + json.dumps(dict(result, requestId=request_id)) + ")")
         except RuntimeError:
-            # The editor may have closed while the worker was running.
             pass
 
-    if len(payload) > MAX_MESSAGE_LENGTH:
-        send({"error": "The screenshot is too large for Smart Occlusion."})
-        return True
-    key = id(web)
     if key in _pending:
-        send({"error": "An analysis is already running for this editor."})
+        send({"error": "Wait for the previous request to finish cancelling."})
         return True
-    config = dict(mw.addonManager.getConfig(__name__) or {})
-    _pending.add(key)
+    if len(payload) > MAX_MESSAGE_LENGTH:
+        send({"error": "Image or mask history is too large."})
+        return True
+    config = settings()
+    if not config.get("smart_model"):
+        send({"error": "Open Settings, connect a provider, discover a vision model, and save."})
+        return True
+    if config.get("smart_provider", "chatgpt") == "chatgpt" and not askUser(
+        "Send this image, OCR, masks and instructions to ChatGPT for this request? "
+        "OpenAI may use credits if enabled for this app in ChatGPT Settings → Usage. "
+        "Anki cannot enforce a plan-only spending limit. Approve this request?",
+        parent=editor.widget, defaultno=True,
+    ):
+        send({"error": "Request cancelled before upload."})
+        return True
+    cancelled = Event()
+    store = Store(mw.pm.base)
+    _pending[key] = request_id, cancelled
 
     def work():
-        return analyze_image(json.loads(payload), config)
+        return analyze_image(json.loads(payload), config, store, cancelled)
 
     def done(future):
-        _pending.discard(key)
+        _pending.pop(key, None)
         try:
             result = future.result()
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             result = {"error": str(exc)}
         except TimeoutExpired:
             result = {"error": "Tesseract timed out."}
-        except RuntimeError as exc:
-            result = {"error": str(exc)}
         except Exception:
-            result = {"error": "Smart Occlusion could not analyze this screenshot."}
-        send(result)
+            result = {"error": "Analysis failed. Check the provider connection and retry."}
+        send({"error": "Analysis cancelled."} if cancelled.is_set() else result)
 
     try:
         mw.taskman.run_in_background(work, done, uses_collection=False)
     except Exception:
-        _pending.discard(key)
-        send({"error": "Could not start Smart Occlusion analysis."})
+        _pending.pop(key, None)
+        send({"error": "Could not start analysis."})
     return True
 
 
-def show_settings(editor):
-    config = mw.addonManager.getConfig(__name__) or {}
-    dialog = QDialog(editor.widget)
-    dialog.setWindowTitle("Smart Occlusion Settings")
-    form = QFormLayout(dialog)
-    provider = QComboBox(dialog)
-    provider.addItem("Local mock", "mock")
-    model = QComboBox(dialog)
-    model.addItem("Deterministic demo")
-    form.addRow("Provider", provider)
-    form.addRow("Authentication", QLabel("No account required", dialog))
-    form.addRow("Model", model)
-    instructions = QPlainTextEdit(dialog)
-    saved = config.get("smart_instructions", "")
-    instructions.setPlainText(saved if isinstance(saved, str) else "")
-    instructions.setPlaceholderText("Saved for providers that support custom instructions.")
-    form.addRow("AI instructions", instructions)
-    buttons = QDialogButtonBox(
-        QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
-        parent=dialog,
-    )
-
-    def save():
-        text = instructions.toPlainText()
-        if len(text) > 4000:
-            showWarning("Instructions must be at most 4,000 characters.", parent=dialog)
-            return
-        latest = mw.addonManager.getConfig(__name__) or {}
-        latest.update(smart_provider=provider.currentData(), smart_instructions=text)
-        mw.addonManager.writeConfig(__name__, latest)
-        dialog.accept()
-
-    buttons.accepted.connect(save)
-    buttons.rejected.connect(dialog.reject)
-    form.addRow(buttons)
-    dialog.resize(460, 260)
-    dialog.exec()
-
-
 def prepare_extra(message, editor):
-    """Return Anki field values with preview-approved text appended to Back Extra."""
-    if not isinstance(editor, Editor) or not editor.note or len(message) > 60_000:
-        return {"error": "Could not update the current note’s Back Extra field."}
+    """Read latest fields and return an escaped append, or a checked undo."""
+    if not isinstance(editor, EDITORS) or len(message) > 3_000_000:
+        return {"error": "Invalid editor state."}
     try:
         data = json.loads(message)
-        lines = data["lines"]
-        if str(editor.note.id) != data["noteId"]:
-            return {"error": "The note changed. Run Smart Occlusion again."}
-        if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
-            raise ValueError("Invalid Back Extra content")
-        collection = editor.mw.col
-        index = editor.mw.backend.get_image_occlusion_fields(editor.note.mid).back_extra
-        fields = [
-            [name, collection.media.escape_media_filenames(value)]
-            for name, value in editor.note.items()
-        ]
-        block = "".join(f"<div>{html.escape(line)}</div>" for line in lines)
-        fields[index][1] += f"<div>{block}</div>"
-        return {"fields": fields}
+        if "info" in data:
+            info = data["info"]
+            mid = int(info["mid"])
+            names = [f["name"] for f in editor.mw.col.models.get(mid)["flds"]]
+            values = info["fields"]
+            if len(names) != len(values):
+                raise ValueError()
+        else:
+            note = editor.note
+            if str(note.id) != data["noteId"]:
+                raise ValueError()
+            names, values = list(note.keys()), list(note.values())
+            mid = note.mid
+        media = editor.mw.col.media
+        fields = [[n, media.escape_media_filenames(v)] for n, v in zip(names, values)]
+        index = editor.mw.backend.get_image_occlusion_fields(mid).back_extra
+        before = fields[index][1]
+        if "undo" in data:
+            old, expected = data["undo"]
+            if before != expected:
+                return {"error": "Back Extra has changed since Apply. Undo would replace a manual edit."}
+            after = old
+        else:
+            lines = data["lines"]
+            if not isinstance(lines, list) or len(lines) > 100 or any(
+                not isinstance(s, str) or len(s) > 1200 for s in lines
+            ):
+                raise ValueError()
+            after = before + "".join("<div>" + html.escape(s) + "</div>" for s in lines)
+        fields[index][1] = after
+        return {"fields": fields, "undo": [before, after], "index": index}
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return {"error": "Could not update the current note’s Back Extra field."}
+        return {"error": "Could not update this note’s Back Extra."}
+
+
+def editor_info(editor):
+    if not isinstance(editor, EDITORS):
+        return {"error": "Open a native Anki editor."}
+    config = settings()
+    nid = getattr(editor, "nid", None) or getattr(getattr(editor, "note", None), "id", 0)
+    saved = not editor.addMode and bool(nid)
+    reserved = [card.ord + 1 for card in editor.mw.col.get_note(nid).cards()] if saved else []
+    return {"saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
+            "provider": config.get("smart_provider", "chatgpt"), "modern": NewEditor != Editor
+            and isinstance(editor, NewEditor)}

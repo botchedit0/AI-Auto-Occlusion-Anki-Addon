@@ -4,14 +4,16 @@ import base64
 import struct
 
 from .ocr_engine import _recognize
-from .smart_provider import AnalysisRequest, PROVIDERS, Word, validate_response
+from .smart_provider import AnalysisRequest, Word
+from .smart_edits import apply_edits
+from .smart_inference import infer
 
 
 MAX_PNG_BYTES = 16 * 1024 * 1024
-MAX_MESSAGE_LENGTH = (MAX_PNG_BYTES + 2) // 3 * 4 + 1024
+MAX_MESSAGE_LENGTH = (MAX_PNG_BYTES + 2) // 3 * 4 + 1_000_000
 
 
-def analyze_image(payload, config):
+def analyze_image(payload, config, store=None, cancelled=None):
     data_url = payload.get("imageData") if isinstance(payload, dict) else None
     prefix = "data:image/png;base64,"
     if not isinstance(data_url, str) or not data_url.startswith(prefix):
@@ -31,18 +33,24 @@ def analyze_image(payload, config):
     if not width or not height or width * height > 32_000_000:
         raise ValueError("Unsupported screenshot dimensions.")
 
-    provider = config.get("smart_provider", "mock")
-    if not isinstance(provider, str) or provider not in PROVIDERS:
+    provider = config.get("smart_provider", "chatgpt")
+    if provider not in ("chatgpt", "ollama"):
         raise ValueError("The selected Smart Occlusion provider is unavailable.")
+    if not isinstance(payload.get("instruction"), str) or not 0 < len(payload["instruction"]) <= 4000:
+        raise ValueError("Enter an instruction of up to 4,000 characters.")
+    if not isinstance(payload.get("masks"), list) or len(payload["masks"]) > 1000:
+        raise ValueError("Invalid native mask state.")
+    if not isinstance(payload.get("history"), list) or len(payload["history"]) > 24:
+        raise ValueError("Invalid image conversation.")
     instructions = config.get("smart_instructions", "")
     if not isinstance(instructions, str) or len(instructions) > 4000:
         raise ValueError("Smart Occlusion instructions must be at most 4,000 characters.")
     tsv_data, _ = _recognize(png, (width, height), config)
     words = words_from_tsv(tsv_data, width, height)
-    if not words:
-        raise ValueError("Tesseract found no words in this screenshot.")
     request = AnalysisRequest(png, width, height, words, instructions)
-    result = validate_response(PROVIDERS[provider]().analyze(request), words)
+    raw = infer(provider, store, config.get("smart_account"), config.get("smart_model"),
+                request, payload, cancelled)
+    result = apply_edits(raw, payload["masks"], request)
     return dict(result, width=width, height=height)
 
 

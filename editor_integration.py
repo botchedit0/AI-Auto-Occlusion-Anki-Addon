@@ -55,7 +55,7 @@ def on_mask_editor_image_loaded(editor: Editor, path_or_nid) -> None:
     # a moment to mount. 50ms is sufficient vs the old 200ms guesswork.
     def inject_delayed():
         try:
-            editor.web.eval(_cached_js_code)
+            editor.web.eval("window.SmartOcclusion?.resetImage();\n" + _cached_js_code)
         except Exception as e:
             # Log errors for debugging (visible in Anki's debug console)
             # Not a fatal error - user can still use Anki normally

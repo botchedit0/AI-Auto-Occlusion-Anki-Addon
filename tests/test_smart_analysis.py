@@ -15,6 +15,9 @@ analysis = importlib.import_module(f"{package.__name__}.smart_analysis")
 ocr = importlib.import_module(f"{package.__name__}.ocr_engine")
 
 
+import mock_provider
+
+
 class SmartAnalysisTest(unittest.TestCase):
     def setUp(self):
         self.words = tuple(
@@ -22,10 +25,10 @@ class SmartAnalysisTest(unittest.TestCase):
             for i, text in enumerate("Insulin raises blood glucose This also raises levels".split())
         )
         self.request = provider.AnalysisRequest(b"", 60, 40, self.words, "")
-        self.raw = provider.MockProvider().analyze(self.request)
+        self.raw = mock_provider.MockProvider().analyze(self.request)
 
     def test_mock_groups_duplicates_and_offers_fixture_correction(self):
-        result = provider.validate_response(self.raw, self.words)
+        result = mock_provider.validate_response(self.raw, self.words)
         self.assertEqual([mask["top"] for mask in result["concepts"][0]["masks"]], [0, 15])
         self.assertEqual(result["corrections"][0]["correction"], "Insulin lowers blood glucose.")
 
@@ -43,17 +46,17 @@ class SmartAnalysisTest(unittest.TestCase):
                 payload = json.loads(self.raw)
                 payload["concepts"][1]["word_ids"] = ids
                 with self.assertRaises(ValueError):
-                    provider.validate_response(json.dumps(payload), self.words)
+                    mock_provider.validate_response(json.dumps(payload), self.words)
 
     def test_rejects_extra_fields_and_overlong_text(self):
         malformed = json.loads(self.raw)
         malformed["concepts"][0]["pearl"] = "y" * 181
         with self.assertRaises(ValueError):
-            provider.validate_response(json.dumps(malformed), self.words)
+            mock_provider.validate_response(json.dumps(malformed), self.words)
         malformed["concepts"][0]["pearl"] = ""
         malformed["concepts"][0]["coordinates"] = [1, 2, 3, 4]
         with self.assertRaises(ValueError):
-            provider.validate_response(json.dumps(malformed), self.words)
+            mock_provider.validate_response(json.dumps(malformed), self.words)
 
     def test_unavailable_provider_fails_without_ocr_or_fallback(self):
         with patch.object(analysis, "_recognize") as recognize:
