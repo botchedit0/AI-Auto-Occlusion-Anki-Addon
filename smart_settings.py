@@ -17,7 +17,7 @@ def settings():
     return config
 
 
-def show_settings(editor):
+def show_settings(editor, cancel_account):
     config = settings()
     store = Store(mw.pm.base)
     dialog = QDialog(editor.widget)
@@ -124,6 +124,7 @@ def show_settings(editor):
 
     def disconnect():
         selected = accounts.currentData()
+        cancel_account(selected)
 
         def revoke():
             try:

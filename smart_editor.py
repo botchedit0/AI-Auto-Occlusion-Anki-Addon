@@ -27,7 +27,12 @@ def handle_smart_message(message, editor):
     web = editor.web
     key = id(web)
     if message == "smartOcclusionSettings":
-        show_settings(editor)
+        def cancel_account(client):
+            for _, event, account in list(_pending.values()):
+                if account == client:
+                    event.set()
+
+        show_settings(editor, cancel_account)
         return True
     if message.startswith("smartOcclusionCancel:"):
         entry = _pending.get(key)
@@ -58,7 +63,8 @@ def handle_smart_message(message, editor):
     if not config.get("smart_model"):
         send({"error": "Open Settings, connect a provider, discover a vision model, and save."})
         return True
-    if config.get("smart_provider", "chatgpt") == "chatgpt" and not askUser(
+    chatgpt = config.get("smart_provider", "chatgpt") == "chatgpt"
+    if chatgpt and not askUser(
         "Send this image, OCR, masks and instructions to ChatGPT for this request? "
         "OpenAI may use credits if enabled for this app in ChatGPT Settings → Usage. "
         "Anki cannot enforce a plan-only spending limit. Approve this request?",
@@ -68,7 +74,7 @@ def handle_smart_message(message, editor):
         return True
     cancelled = Cancellation()
     store = Store(mw.pm.base)
-    _pending[key] = request_id, cancelled
+    _pending[key] = request_id, cancelled, config.get("smart_account") if chatgpt else None
 
     def work():
         return analyze_image(json.loads(payload), config, store, cancelled)

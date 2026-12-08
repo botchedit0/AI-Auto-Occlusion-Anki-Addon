@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
@@ -67,7 +67,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 def http(url, *, data=None, headers=None):
     try:
-        return build_opener(NoRedirect()).open(Request(url, data=data, headers=headers or {}), timeout=90)
+        handlers = [NoRedirect()]
+        if urlsplit(url).hostname == "127.0.0.1":
+            handlers.append(ProxyHandler({}))
+        return build_opener(*handlers).open(Request(url, data=data, headers=headers or {}), timeout=90)
     except HTTPError as error:
         message = {
             400: "Request rejected. Reconnect if signing in, or check model support.",

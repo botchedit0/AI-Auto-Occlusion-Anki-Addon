@@ -106,5 +106,3 @@ class MockProvider:
             if len(concepts) == 8:
                 break
         return json.dumps({"concepts": concepts, "corrections": corrections})
-
-

@@ -181,9 +181,12 @@
             if (!busy) editRectangle(s, region, mask);
             s.figure.append(region);
         }
-        s.education.replaceChildren();
-        for (const proposal of s.proposals) {
-            for (const entry of proposal.notes) {
+        s.education.textContent = "";
+        const notes = s.proposals.flatMap(p => p.notes);
+        for (const kind of ["Medical corrections", "Step 1 pearls", "Explanations"]) {
+            const section = notes.filter(n => n.kind === kind);
+            if (section.length) s.education.append(element("h4", kind));
+            for (const entry of section) {
                 const row = element("label");
                 row.style.display = "block";
                 const check = element("input");
@@ -240,9 +243,10 @@
             if (pending.cancelled) throw new Error("Analysis cancelled.");
             if (result.error) throw new Error(result.error);
             const notes = [
-                ...result.corrections.map(c => "Correction: " + c.correction + " (Slide: " + c.original + ")"),
-                ...result.pearls.map(p => "Step 1 pearl: " + p), ...result.extra,
-            ].map(text => ({text, approved:false}));
+                ...result.corrections.map(c => ({kind:"Medical corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
+                ...result.pearls.map(p => ({kind:"Step 1 pearls", text:"Step 1 pearl: " + p})),
+                ...result.extra.map(text => ({kind:"Explanations", text})),
+            ].map(note => ({...note, approved:false}));
             s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
             s.draft = result.masks;
             s.history.push({instruction:pending.instruction, operations:result.changes,

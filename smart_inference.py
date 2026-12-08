@@ -35,6 +35,8 @@ def models(provider, store, account):
     result = []
     for entry in json_http(OLLAMA + "/tags")["models"]:
         name = entry["name"]
+        if name.endswith(":cloud") or name.endswith("-cloud"):
+            continue
         info = json_http(OLLAMA + "/show", data=encoded({"model": name}), headers=JSON_HEADERS)
         if "vision" in info.get("capabilities", []) and not info.get("remote_host") and not info.get("remote_model"):
             result.append((name, name))

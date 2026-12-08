@@ -108,6 +108,29 @@ class TestInference(unittest.TestCase):
             self.assertEqual(ai.models("chatgpt",None,""),[("v","v")])
 
 
+class TestOllama(unittest.TestCase):
+    def test_discovery_and_vision_request_stay_local(self):
+        calls = []
+        def catalog(url, **kwargs):
+            calls.append(url)
+            if url.endswith("/tags"):
+                return {"models":[{"name":n} for n in ("text","vision","remote","remote:cloud")]}
+            name = json.loads(kwargs["data"])["model"]
+            return {"capabilities":["vision"] if name != "text" else ["completion"],
+                    "remote_host":"elsewhere" if name == "remote" else ""}
+        def chat(url, headers, data):
+            self.assertEqual(url, ai.OLLAMA + "/chat")
+            body = json.loads(data)
+            self.assertEqual(base64.b64decode(body["messages"][1]["images"][0]),TestEdits.request.png)
+            self.assertIn("operations",body["format"]["properties"])
+            return io.BytesIO(b'{"done":true,"message":{"content":"{}"}}')
+        with patch.object(ai,"json_http",side_effect=catalog),patch.object(ai,"http",side_effect=chat):
+            self.assertEqual(ai.models("ollama",None,None),[("vision","vision")])
+            self.assertEqual(ai.infer("ollama", None, None, "vision", TestEdits.request,
+                             dict(masks=[],history=[],instruction="study"), auth.Cancellation()), "{}")
+        self.assertTrue(all(url.startswith("http://127.0.0.1:11434/") for url in calls))
+
+
 class TestAuth(unittest.TestCase):
     tokens = dict(access_token="access", refresh_token="refresh", scope=auth.DIRECT,
                   token_type="Bearer", id_token="test", expires_in=3600)
