@@ -3,7 +3,7 @@ from threading import Event
 
 from aqt import mw
 from aqt.qt import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton
-from aqt.utils import showWarning
+from aqt.utils import showInfo, showWarning
 
 from .smart_inference import models
 from .smart_session import Store, sign_in, sign_out
@@ -111,6 +111,13 @@ def show_settings(editor):
 
         def signed(client):
             reload_accounts(client)
+            latest = settings()
+            welcomed = latest.get("smart_welcomed", [])
+            if client not in welcomed:
+                showInfo("You’re using your ChatGPT plan. Manage this app’s plan and credit access "
+                         "in ChatGPT Settings → Usage.", parent=dialog)
+                latest["smart_welcomed"] = [*welcomed, client]
+                mw.addonManager.writeConfig(__name__, latest)
             discover()
 
         run(lambda: sign_in(store, selected, stop), signed, "Finish authorization in your system browser…")

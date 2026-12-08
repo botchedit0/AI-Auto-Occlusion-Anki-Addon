@@ -90,7 +90,8 @@ def infer(provider, store, account, model, request, payload, cancelled):
     if provider == "ollama":
         body = dict(model=model, stream=False, format=SCHEMA,
                     messages=[dict(role="system", content=PROMPT), dict(role="user", content=prompt, images=[image])])
-        reply = json_http(OLLAMA + "/chat", data=encoded(body), headers=JSON_HEADERS)
+        with http(OLLAMA + "/chat", data=encoded(body), headers=JSON_HEADERS) as stream, cancelled.reading(stream):
+            reply = json.loads(stream.read(1_000_001))
         if not reply.get("done") or cancelled.is_set():
             raise ValueError("The local model did not complete the request.")
         return reply["message"]["content"]
@@ -98,5 +99,5 @@ def infer(provider, store, account, model, request, payload, cancelled):
                 input=[dict(role="user", content=[dict(type="input_text", text=prompt),
                                                   dict(type="input_image", image_url="data:image/png;base64," + image)])],
                 text=dict(format=dict(type="json_schema", name="occlusion_edits", strict=True, schema=SCHEMA)))
-    with http(RESOURCE + "/responses", headers=bearer(store, account), data=encoded(body)) as stream:
+    with http(RESOURCE + "/responses", headers=bearer(store, account), data=encoded(body)) as stream, cancelled.reading(stream):
         return read_stream(stream, cancelled)

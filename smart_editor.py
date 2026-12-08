@@ -3,14 +3,13 @@ import html
 import json
 import re
 from subprocess import TimeoutExpired
-from threading import Event
 
 from aqt import mw
 from aqt.editor import Editor
 from aqt.utils import askUser
 
 from .smart_analysis import MAX_MESSAGE_LENGTH, analyze_image
-from .smart_session import Store
+from .smart_session import Cancellation, Store
 from .smart_settings import settings, show_settings
 
 try:
@@ -67,7 +66,7 @@ def handle_smart_message(message, editor):
     ):
         send({"error": "Request cancelled before upload."})
         return True
-    cancelled = Event()
+    cancelled = Cancellation()
     store = Store(mw.pm.base)
     _pending[key] = request_id, cancelled
 
@@ -142,6 +141,9 @@ def editor_info(editor):
     nid = getattr(editor, "nid", None) or getattr(getattr(editor, "note", None), "id", 0)
     saved = not editor.addMode and bool(nid)
     reserved = [card.ord + 1 for card in editor.mw.col.get_note(nid).cards()] if saved else []
-    return {"saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
+    provider = config.get("smart_provider", "chatgpt")
+    account = config.get("smart_account", "")
+    connected = provider == "ollama" or bool(account and Store(mw.pm.base).labels().get(account, ("", False))[1])
+    return {"connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
             "provider": config.get("smart_provider", "chatgpt"), "modern": NewEditor != Editor
             and isinstance(editor, NewEditor)}

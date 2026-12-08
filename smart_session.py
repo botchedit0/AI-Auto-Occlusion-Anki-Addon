@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import subprocess
+import socket
 import tempfile
 import threading
 import time
@@ -24,6 +25,41 @@ DIRECT = "chatgpt.tokens.use.direct"
 _lock = threading.RLock()
 
 
+class Cancellation(threading.Event):
+    """Interrupt a blocking response read without waiting for another SSE event."""
+    def __init__(self):
+        super().__init__()
+        self._socket = None
+        self._guard = threading.Lock()
+
+    def set(self):
+        with self._guard:
+            super().set()
+            if self._socket is not None:
+                try:
+                    self._socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    @contextmanager
+    def reading(self, response):
+        with self._guard:
+            if self.is_set():
+                raise ValueError("Analysis cancelled.")
+            self._socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        try:
+            yield response
+        finally:
+            with self._guard:
+                self._socket = None
+
+
+class ProviderError(ValueError):
+    def __init__(self, message, *, retry_revocation=False):
+        super().__init__(message)
+        self.retry_revocation = retry_revocation
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -40,9 +76,10 @@ def http(url, *, data=None, headers=None):
             429: "Usage limit reached. Check ChatGPT Settings → Usage before trying again.",
         }.get(error.code, f"Provider returned HTTP {error.code}.")
         error.close()
-        raise ValueError(message) from None
+        raise ProviderError(message, retry_revocation=error.code >= 500) from None
     except (URLError, TimeoutError):
-        raise ValueError("Could not reach the provider. Check the connection and try again.") from None
+        raise ProviderError("Could not reach the provider. Check the connection and try again.",
+                            retry_revocation=True) from None
 
 
 def json_http(url, **kwargs):
@@ -227,6 +264,10 @@ def sign_in(store, prior="", cancelled=None):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(3)
+            super().setup()
+
         def log_message(self, *args):
             pass
 
@@ -251,6 +292,8 @@ def sign_in(store, prior="", cancelled=None):
                      response_type="code", scope="openid profile email offline_access resource.invoke " + DIRECT,
                      code_challenge=b64url(hashlib.sha256(verifier.encode()).digest()), code_challenge_method="S256")
         if prior:
+            if account.get("id_token"):
+                query["id_token_hint"] = account["id_token"]
             if account.get("email"):
                 query["login_hint"] = account["email"]
         else:
@@ -274,7 +317,7 @@ def sign_in(store, prior="", cancelled=None):
             raise ValueError("Account identity changed during sign-in.")
         if cancelled and cancelled.is_set():
             raise ValueError("Sign-in cancelled.")
-        record.update(subject=claims["sub"], email=claims.get("email") or claims["sub"])
+        record.update(id_token=tokens["id_token"], subject=claims["sub"], email=claims.get("email") or claims["sub"])
         latest["accounts"][client] = record
         store.save(latest)
     return client
@@ -300,10 +343,17 @@ def sign_out(store, client):
         record = state["accounts"][client]
         revoked = False
         try:
-            url = endpoint(metadata(), "revocation_endpoint")
-            with http(url, data=form(dict(token=record["refresh_token"], token_type_hint="refresh_token",
-                                          client_id=client))) as response:
-                revoked = response.status == 200
+            for attempt in range(2):
+                try:
+                    url = endpoint(metadata(), "revocation_endpoint")
+                    with http(url, data=form(dict(token=record["refresh_token"], token_type_hint="refresh_token",
+                                                  client_id=client))) as response:
+                        revoked = response.status == 200
+                    break
+                except ProviderError as error:
+                    if attempt or not error.retry_revocation:
+                        raise
+                    time.sleep(0.5)
         finally:
             state["accounts"][client] = {k: record[k] for k in ("subject", "email")}
             store.save(state)

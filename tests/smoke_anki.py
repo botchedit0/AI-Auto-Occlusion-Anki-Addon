@@ -1,6 +1,8 @@
 """Opt-in desktop smoke test using real Anki, Qt WebEngine and Tesseract."""
 
 import argparse
+import importlib
+import json
 import os
 import shutil
 import sys
@@ -17,11 +19,13 @@ from aqt.profiles import ProfileManager
 from aqt.qt import QFont, QImage, QPainter, QTimer, Qt
 
 
-PREVIEW = 'document.querySelector("dialog[open][aria-label=\\"Smart Occlusion preview\\"]")'
+PREVIEW = """document.querySelector('dialog[open][aria-label="Smart Occlusion"]')"""
 SMART = """[...document.querySelectorAll(".top-tool-bar-container button")]
     .find(button => button.textContent.trim() === "Smart Occlusion")"""
 APPROVAL = """[...document.querySelectorAll("dialog[open] label")]
-    .find(label => label.textContent.includes("Approve correction")).querySelector("input")"""
+    .find(label => label.textContent.includes("Correction:")).querySelector("input")"""
+PEARL = APPROVAL.replace("Correction:", "Step 1 pearl:")
+
 SOURCE = Path(__file__).resolve().parents[1]
 
 
@@ -33,6 +37,22 @@ class DesktopSmoke:
         self.saved = 0
 
     def start(self):
+        # Only the isolated test process gets this provider fixture.
+        analysis = importlib.import_module("anki_smart_occlusion.smart_analysis")
+        def fixture(provider, store, account, model, request, payload, cancelled):
+            ops = []
+            for word in request.words:
+                if word.text.lower() in {"raises", "levels"}:
+                    ops.append(dict(op="ADD_MASK", id=f"word-{word.id}", group=word.text.lower(),
+                                    word_ids=[word.id], box=[]))
+            return json.dumps(dict(operations=ops, pearls=["Insulin recruits GLUT4."],
+                                   corrections=[dict(original="Insulin raises blood glucose",
+                                                     correction="Insulin lowers blood glucose.")]))
+        analysis.infer = fixture
+        settings = aqt.mw.addonManager.getConfig("anki_smart_occlusion") or {}
+        settings.update(smart_provider="ollama", smart_model="desktop-test-fixture")
+        aqt.mw.addonManager.writeConfig("anki_smart_occlusion", settings)
+
         painter = QPainter(self.fixture)
         font = QFont("DejaVu Sans")
         font.setPixelSize(44)
@@ -71,7 +91,7 @@ class DesktopSmoke:
 
     def cancel_preview(self, _):
         def cancel(_):
-            self.click_preview("Cancel")
+            self.click_preview("Close")
             self.wait_js(f"!{PREVIEW} && maskEditor.getShapes().length === 0", self.legacy_ocr)
 
         self.js(f"({SMART}).click()")
@@ -91,34 +111,29 @@ class DesktopSmoke:
 
     def preview(self, _=None):
         self.js(f"({SMART}).click()")
-        self.wait_js(f"Boolean({PREVIEW})", self.check_preview)
+        def analyze(_):
+            self.click_preview("Analyze Image")
+            self.wait_js(f'Boolean({PREVIEW}?.querySelector("label"))', self.check_preview)
+        self.wait_js(f"Boolean({PREVIEW})", analyze)
 
     def check_preview(self, _):
         def apply(data):
             assert data == [True, True, 3, False], data
+            self.js(f"({PEARL}).click()")
             if self.saved:
                 self.js(f"({APPROVAL}).click()")
-            mode = 'document.querySelector(".top-tool-bar-container .dropdown-tool-mode")'
-            if self.saved:
-                # A native popup can remain open when clicks are dispatched programmatically.
-                self.js(f"{mode}.click()")
-                self.wait_js('Boolean(document.querySelector(".floating.show .dropdown-item"))', add)
-            else:
-                add()
+            self.click_preview("Apply Changes")
+            self.wait_js(f'{PREVIEW}?.textContent.includes("Applied to the native editor.")', close)
 
-        def add(_=None):
-            self.click_preview("Apply to editor")
-            self.wait_js(
-                f"!{PREVIEW} && maskEditor.getShapes().length === 2"
-                ' && !document.querySelector(".floating.show .dropdown-item")',
-                self.verify_groups,
-            )
+        def close(_):
+            self.click_preview("Close")
+            self.wait_js(f"!{PREVIEW} && maskEditor.getShapes().length === 2", self.verify_groups)
 
         self.js(f"""(() => {{
             const preview = {PREVIEW};
             return [preview.textContent.includes("Insulin lowers blood glucose."),
                 preview.textContent.includes("GLUT4"),
-                preview.querySelectorAll("img ~ span:not([hidden])").length,
+                preview.querySelectorAll("img ~ span").length,
                 ({APPROVAL}).checked];
         }})()""", apply)
 

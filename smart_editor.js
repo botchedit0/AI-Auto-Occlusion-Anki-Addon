@@ -94,6 +94,7 @@
                 const mask = {id:keyFor(children[j]), group, locked,
                     box:[shape.left, shape.top, shape.width ?? 2 * (shape.rx || 0),
                          shape.height ?? 2 * (shape.ry || 0)]};
+                if (shape.fill) mask.fill = shape.fill;
                 if (locked) {
                     mask.native = Object.fromEntries(Object.entries(shape).filter(([k]) => k !== "id"));
                     mask.type = children[j].type;
@@ -197,7 +198,7 @@
 
     async function connection(s) {
         s.info = await bridge("smartOcclusionInfo");
-        s.status.textContent = s.info.model ? s.info.provider + " · " + s.info.model
+        s.status.textContent = s.info.model && s.info.connected !== false ? s.info.provider + " · " + s.info.model
             : "Open Settings to connect a provider and choose a vision model.";
     }
 
@@ -212,7 +213,7 @@
     function run(s) {
         try {
             assertFresh(s);
-            if (!s.info.model) throw new Error("Open Settings and choose a vision model.");
+            if (!s.info.model || s.info.connected === false) throw new Error("Open Settings and choose a vision model.");
             const instruction = s.input.value.trim();
             if (!instruction) throw new Error("Enter an instruction for this image.");
             const bitmap = element("canvas");
@@ -272,7 +273,8 @@
         s.info = await bridge("smartOcclusionInfo");
         assertFresh(s);
         const from = buckets(s.baseline.masks), to = buckets(s.draft);
-        const lost = [...from.keys()].filter(k => !to.has(k));
+        const lost = [...from.keys()].filter(k => !to.has(k)
+            || !from.get(k).some(old => to.get(k).some(m => m.id === old.id)));
         if (s.info.saved && from.size && !to.size)
             throw new Error("This edit would remove every mask from a saved note. Keep a card group or cancel.");
         if (s.info.saved && lost.length && !confirm("Removing or combining these card groups may retire "
@@ -300,11 +302,12 @@
                 const ordinal = ordinals.get(id) ?? ++next;
                 const shapes = group.map(m => {
                     const [left,top,width,height] = m.box;
-                    return new s.editor.Rectangle({left,top,width,height,ordinal});
+                    return new s.editor.Rectangle({left,top,width,height,ordinal,fill:m.fill});
                 });
                 if (shapes.length === 1) s.editor.addShape(bounding, shapes[0]);
                 else s.editor.addShapeGroup(bounding, shapes);
-                const object = s.canvas.getObjects().at(-1);
+                const objects = s.canvas.getObjects();
+                const object = objects[objects.length - 1];
                 groupIds.set(object, id);
                 const children = shapes.length === 1 ? [object] : object.getObjects();
                 children.forEach((o,i) => identity.set(o, group[i].id));
@@ -427,7 +430,7 @@
         s.dialog.onclose = () => { if (s.pending) cancel(s); };
         document.body.append(s.dialog);
         await connection(s);
-        render(s); s.dialog.showModal();
+        if (isCurrent(s)) { render(s); s.dialog.showModal(); }
     }
 
     function addButtons(container) {
