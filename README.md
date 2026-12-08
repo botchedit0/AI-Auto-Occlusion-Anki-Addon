@@ -71,7 +71,7 @@ The prototype uses a local mock provider and requires neither an account nor an 
 
 Use the settings button beside Smart Occlusion to see provider, authentication, and model status and to save custom instructions for future providers. The mock is deterministic and only supplies sample medical feedback for the fixture above. ChatGPT, Gemini, Ollama, and standard OpenAI API integrations are outside this prototype.
 
-Run the provider and OCR tests with `python -m unittest discover -s tests -v`. See the [architecture review](docs/architecture.md) and [official Sign in with ChatGPT investigation](docs/chatgpt-sign-in.md).
+See [local Anki testing](docs/local-testing.md) for the manual workflow and automated desktop smoke test. See the [architecture review](docs/architecture.md) and [official Sign in with ChatGPT investigation](docs/chatgpt-sign-in.md).
 
 ## Configuration
 

@@ -203,19 +203,26 @@
 
     async function selectHideAll() {
         const mode = document.querySelector(".top-tool-bar-container .dropdown-tool-mode");
-        if (!mode) throw new Error("Could not find the native Image Occlusion mode control.");
-        const options = () => [...document.querySelectorAll(".floating.show .dropdown-item")];
-        const before = new Set(options());
-        mode.click();
-        // Anki mounts the localized options in a portal after the click.
-        await new Promise(resolve => setTimeout(resolve, 0));
-        const added = options().filter(item => !before.has(item));
-        if (added.length !== 2) {
-            if (added.length) mode.click();
-            throw new Error("Close any open toolbar menu and try again.");
+        const menu = mode?.closest(".floating-reference")?.nextElementSibling;
+        if (!menu?.classList.contains("floating")) {
+            throw new Error("Could not find the native Image Occlusion mode control.");
         }
-        // Anki's native menu lists Hide All, Guess One first.
-        added[0].click();
+        if (!menu.classList.contains("show")) {
+            mode.click();
+            // Anki mounts the localized options after opening the menu.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        const options = menu.querySelectorAll(".dropdown-item");
+        if (options.length !== 2) {
+            if (menu.classList.contains("show")) mode.click();
+            throw new Error("Could not select Hide All, Guess One.");
+        }
+
+        // Anki's native menu lists Hide All, Guess One first. Synthetic clicks
+        // can change the setting without triggering the native popup dismissal.
+        options[0].click();
+        await Promise.resolve();
+        if (menu.classList.contains("show")) mode.click();
     }
 
     async function applyPreview(request, selected, approved) {
