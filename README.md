@@ -3,6 +3,11 @@
 Create editable occlusions in Anki’s native Image Occlusion editor (25.09+).
 The original one-click OCR tool and the Smart Occlusion prototype are both available.
 
+This fork was coded with AI assistance. Smart Occlusion is designed to use AI
+to help medical students turn lecture screenshots into study cards by selecting
+what to hide and grouping related masks. The current prototype demonstrates
+this workflow with a local mock provider.
+
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
@@ -132,6 +137,7 @@ ocr_engine.py           # Native Tesseract runner (PSM 12, line grouping, mergin
 
 ## Credits
 
+- BEST8OY created the original add-on. [Auto Image Occlusion](https://github.com/BEST8OY/Auto-Image-Occlusion-Anki-Addon)
 - [logseq-anki-sync](https://github.com/debanjandhar12/logseq-anki-sync) - Original auto-detection concept
 - [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) - Text detection engine
 - Magic wand icon: [Material Design Icons](https://materialdesignicons.com/) (mdiAutoFix)
