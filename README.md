@@ -164,3 +164,29 @@ The launcher reuses the isolated collection, account session, and settings when
 you reopen it. Run `./scripts/Start-IsolatedAnki.command --fresh` for a separate
 temporary collection. Terminal prints the active data folder. For a custom app
 location, run `ANKI_APP="/path/to/Anki.app" ./scripts/Start-IsolatedAnki.command`.
+
+
+### Smart Image Occlusion workspace
+
+Open **Tools → Smart Image Occlusion** or use the button in Anki’s **Add**
+editor. The workspace creates the **Smart Image Occlusion** note type using
+Anki’s native Image Occlusion template. **Settings** opens the shared provider,
+study preferences, colors, and Back Extra settings.
+
+- **User input** lets you draw rectangles by dragging on the preview.
+- **Tesseract occlusion** prepares masks from local OCR.
+- **AI image occlusion** prepares local OCR masks, then asks before sending the
+  selected images and OCR context to your configured provider for refinement.
+
+Open or drop a PDF, or open or paste an image. PDF rendering uses Qt PDF when
+available and falls back to an existing `pdftoppm` on PATH. Choose **Slide by
+slide** to prepare the current page or **Full PDF** to OCR and prepare all
+checked pages. Full PDF refinement processes pages individually with a brief
+OCR outline for context. Use **Split page with AI** on a handout page to
+replace it with independently editable slide previews.
+
+Scroll the thumbnail strip horizontally to select a page. Uncheck pages to
+exclude them and uncheck masks or explanations in the page checklist to omit
+them. **Save selected pages** creates one note per checked page with included
+masks in Anki’s current deck. Card group numbering starts separately for each
+page.

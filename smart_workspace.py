@@ -1,0 +1,553 @@
+"""PDF and image workspace that saves native Image Occlusion notes."""
+import html
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from anki.stdmodels import StockNotetypeKind
+from aqt import gui_hooks, mw
+from aqt.qt import (
+    QAction, QApplication, QBuffer, QButtonGroup, QColor, QComboBox, QDialog,
+    QFileDialog, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QLineEdit,
+    QListView, QListWidget, QListWidgetItem, QPainter, QPen, QPixmap,
+    QPushButton, QRectF, QScrollArea, QSize, Qt, QVBoxLayout,
+)
+from aqt.utils import askUser, showWarning
+
+from .card_extras import update_extras
+from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
+from .smart_analysis import words_from_tsv
+from .smart_edits import apply_edits
+from .smart_inference import infer
+from .smart_provider import AnalysisRequest
+from .smart_session import Cancellation, Store
+from .smart_settings import settings, show_settings
+
+NOTE_TYPE = "Smart Image Occlusion"
+
+
+def note_type(col):
+    existing = col.models.by_name(NOTE_TYPE)
+    if existing:
+        col._backend.get_image_occlusion_fields(existing["id"])
+        return existing
+    model = json.loads(col._backend.get_stock_notetype_legacy(StockNotetypeKind.KIND_IMAGE_OCCLUSION))
+    model["name"] = NOTE_TYPE
+    col.models.add(model)
+    return model
+
+
+def image_bytes(image):
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not image.save(buffer, "PNG"):
+        raise ValueError("Could not encode the page image.")
+    return bytes(buffer.data())
+
+
+def pdf_pages(path):
+    try:
+        from PyQt6.QtPdf import QPdfDocument
+    except ImportError:
+        executable = shutil.which("pdftoppm")
+        if not executable:
+            raise ValueError("PDF rendering needs Qt PDF or pdftoppm on PATH. You can paste a screenshot instead.")
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / "page")
+            subprocess.run([executable, "-scale-to", "1600", "-png", path, prefix],
+                           check=True, capture_output=True, timeout=300)
+            images = [QImage(str(file)) for file in sorted(Path(folder).glob("page-*.png"),
+                      key=lambda file: int(file.stem.split("-")[-1]))]
+    else:
+        document = QPdfDocument()
+        if document.load(path) != QPdfDocument.Error.None_:
+            raise ValueError("Could not open this PDF. Check whether it is damaged or password protected.")
+        images = [document.render(index, document.pagePointSize(index).toSize().scaled(
+            QSize(1600, 1600), Qt.AspectRatioMode.KeepAspectRatio))
+            for index in range(document.pageCount())]
+    if not images or any(image.isNull() for image in images):
+        raise ValueError("The PDF did not render all pages.")
+    return images
+
+
+@dataclass(eq=False)
+class Page:
+    title: str
+    image: QImage
+    ocr: dict | None = None
+    masks: list = field(default_factory=list)
+    corrections: list = field(default_factory=list)
+    pearls: list = field(default_factory=list)
+    approved: set = field(default_factory=set)
+    excluded: set = field(default_factory=set)
+    saved: bool = False
+
+
+def ocr_page(page, config):
+    width, height = page.image.width(), page.image.height()
+    png = image_bytes(page.image)
+    if page.ocr is None:
+        page.ocr, _ = _recognize(png, (width, height), config)
+    return AnalysisRequest(png, width, height, words_from_tsv(page.ocr, width, height),
+                           config.get("smart_instructions", ""))
+
+
+def ocr_masks(page, request, config):
+    size = request.width, request.height
+    lines = _parse_and_clean_lines(page.ocr, size, config)
+    regions = _merge_lines_syntax_aware(lines, float(config.get("vertical_merge_factor", .8)), size, config)
+    return [
+        dict(id=f"ocr-{index}", group=f"ocr-{index}", locked=False,
+             box=[region["left"] / size[0], region["top"] / size[1],
+                  region["width"] / size[0], region["height"] / size[1]])
+        for index, region in enumerate(regions[:1000], 1)
+    ]
+
+
+def analyze(page, request, config, store, stop, instruction, masks):
+    payload = dict(masks=masks, history=[], instruction=instruction)
+    raw = infer(config.get("smart_provider", "chatgpt"), store, config.get("smart_account"),
+                config.get("smart_model"), request, payload, stop)
+    return apply_edits(raw, masks, request)
+
+
+def page_groups(page):
+    groups = {}
+    for mask in page.masks:
+        groups.setdefault(mask["group"], len(groups) + 1)
+    return groups
+
+
+def native_fields(page, config):
+    groups = page_groups(page)
+    locations = {}
+    clozes = []
+    counts = {}
+    for mask in page.masks:
+        if mask["id"] in page.excluded:
+            continue
+        card = groups[mask["group"]]
+        positions = ":".join(f"{key}={value:.6f}" for key, value in
+                             zip(("left", "top", "width", "height"), mask["box"]))
+        fill = f":fill=hsl({round(((card - 1) * 137.508 + 42) % 360)},85%,66%)" if config.get("smart_group_colors", True) else ""
+        clozes.append("{{c%d::image-occlusion:rect:%s:oi=1%s}}" % (card, positions, fill))
+        locations[mask["id"]] = (card, counts.get(card, 0))
+        counts[card] = counts.get(card, 0) + 1
+    extras = []
+    for index, note in enumerate(page.corrections + page.pearls):
+        if index in page.approved and note["mask_id"] in locations:
+            card, member = locations[note["mask_id"]]
+            text = ("Correction: " + note["correction"] + " (Slide: " + note["original"] + ")"
+                    if "correction" in note else "Study pearl: " + note["text"])
+            extras.append(dict(card=card, index=member, topic=note["topic"], text=text))
+    return "<br>".join(clozes), update_extras("", extras, [])
+
+
+class PagePreview(QLabel):
+    def __init__(self, workspace):
+        super().__init__()
+        self.workspace = workspace
+        self.start = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.workspace.mode.checkedId() == 0:
+            self.start = event.position()
+
+    def mouseReleaseEvent(self, event):
+        if self.start is None:
+            return
+        box = QRectF(self.start, event.position()).normalized().intersected(QRectF(self.rect()))
+        self.start = None
+        if box.width() >= 5 and box.height() >= 5:
+            self.workspace.add_mask([box.x() / self.width(), box.y() / self.height(),
+                                     box.width() / self.width(), box.height() / self.height()])
+
+
+class Workspace(QDialog):
+    def __init__(self, editor=None):
+        super().__init__(editor.widget if editor else mw)
+        self.editor = editor
+        self.col = mw.col
+        self.pages = []
+        self.stop = None
+        self.setWindowTitle("Smart Image Occlusion")
+        self.resize(1100, 740)
+        self.setAcceptDrops(True)
+        layout = QVBoxLayout(self)
+        toolbar = QHBoxLayout()
+        self.controls = []
+        for text, action in (("Settings", self.open_settings), ("Open PDF", self.load_pdf),
+                             ("Open image", self.load_image), ("Paste image", self.paste_image)):
+            toolbar.addWidget(self.control(text, action))
+        self.mode = QButtonGroup(self)
+        modes = QHBoxLayout()
+        for index, text in enumerate(("User input", "Tesseract occlusion", "AI image occlusion")):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            self.mode.addButton(button, index)
+            modes.addWidget(button)
+            self.controls.append(button)
+        self.mode.button(2).setChecked(True)
+        self.scope = QComboBox()
+        self.scope.addItems(["Slide by slide", "Full PDF"])
+        toolbar.addWidget(self.scope)
+        self.controls.append(self.scope)
+        layout.addLayout(toolbar)
+        layout.addLayout(modes)
+        self.prompt = QLineEdit(settings().get("smart_last_prompt") or
+                                "Use my study preferences to make focused active-recall cards.")
+        self.prompt.setPlaceholderText("Study goal or instructions")
+        self.prompt.setMaxLength(3000)
+        layout.addWidget(self.prompt)
+        self.controls.append(self.prompt)
+        self.thumbnails = QListWidget()
+        self.thumbnails.setFlow(QListView.Flow.LeftToRight)
+        self.thumbnails.setWrapping(False)
+        self.thumbnails.setIconSize(QSize(112, 74))
+        self.thumbnails.setMaximumHeight(115)
+        self.thumbnails.currentRowChanged.connect(self.refresh)
+        layout.addWidget(self.thumbnails)
+        content = QHBoxLayout()
+        self.preview = PagePreview(self)
+        scroll = QScrollArea()
+        scroll.setWidget(self.preview)
+        content.addWidget(scroll, 3)
+        self.checklist = QListWidget()
+        self.checklist.itemChanged.connect(self.selection_changed)
+        content.addWidget(self.checklist, 2)
+        layout.addLayout(content, 1)
+        actions = QHBoxLayout()
+        for text, action in (("Prepare masks", self.prepare), ("Split page with AI", self.split_page),
+                             ("Save selected pages", self.save_pages)):
+            actions.addWidget(self.control(text, action))
+        cancel = QPushButton("Cancel work")
+        cancel.clicked.connect(self.cancel_work)
+        actions.addWidget(cancel)
+        layout.addLayout(actions)
+        self.status = QLabel("Open a PDF or image, or paste a screenshot.")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+
+    def control(self, text, action):
+        button = QPushButton(text)
+        button.clicked.connect(action)
+        self.controls.append(button)
+        return button
+
+    def open_settings(self):
+        show_settings(self.editor or self, lambda _: None)
+
+    @property
+    def widget(self):
+        return self
+
+    def current(self):
+        row = self.thumbnails.currentRow()
+        return self.pages[row] if 0 <= row < len(self.pages) else None
+
+    def populate(self, pages, row=0):
+        self.pages = pages
+        self.thumbnails.clear()
+        for page in pages:
+            item = QListWidgetItem(QIcon(QPixmap.fromImage(page.image)), page.title)
+            item.setCheckState(Qt.CheckState.Unchecked if page.saved else Qt.CheckState.Checked)
+            self.thumbnails.addItem(item)
+        self.thumbnails.setCurrentRow(row)
+
+    def dragEnterEvent(self, event):
+        if any(url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
+               for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf"):
+                self.render_pdf(url.toLocalFile())
+                event.acceptProposedAction()
+                break
+
+    def load_pdf(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open PDF", "", "PDF files (*.pdf)")
+        if path:
+            self.render_pdf(path)
+
+    def render_pdf(self, path):
+        self.work(lambda _: pdf_pages(path),
+                  lambda images: self.populate([Page(f"Page {i}", image)
+                                                for i, image in enumerate(images, 1)]),
+                  "Rendering PDF pages…")
+
+    def load_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open image", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if path:
+            self.use_image(QImage(path))
+
+    def paste_image(self):
+        self.use_image(QApplication.clipboard().image())
+
+    def use_image(self, image):
+        if image.isNull():
+            showWarning("No readable image was found.", parent=self)
+            return
+        self.populate([Page("Image", image)])
+
+    def add_mask(self, box):
+        page = self.current()
+        if not page or page.saved or self.stop:
+            return
+        self.mask_serial = getattr(self, "mask_serial", 0) + 1
+        key = f"manual-{self.mask_serial}"
+        page.masks.append(dict(id=key, group=key, locked=False, box=box))
+        self.refresh()
+
+    def draw_preview(self, page):
+        pixmap = QPixmap.fromImage(page.image).scaled(
+            QSize(650, 660), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        painter = QPainter(pixmap)
+        groups = page_groups(page)
+        for mask in page.masks:
+            number = groups[mask["group"]]
+            hue = round(((number - 1) * 137.508 + 42) % 360)
+            color = QColor.fromHsl(hue, 215, 170, 80 if mask["id"] in page.excluded else 200)
+            if not settings().get("smart_group_colors", True):
+                color = QColor(255, 209, 75, color.alpha())
+            x, y, w, h = mask["box"]
+            rect = QRectF(x * pixmap.width(), y * pixmap.height(), w * pixmap.width(), h * pixmap.height())
+            painter.fillRect(rect, color)
+            painter.setPen(QPen(QColor("#24152b")))
+            painter.drawRect(rect)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
+        painter.end()
+        self.preview.setPixmap(pixmap)
+        self.preview.setFixedSize(pixmap.size())
+
+    def refresh(self, *_):
+        self.checklist.clear()
+        page = self.current()
+        if not page:
+            self.preview.clear()
+            return
+        self.draw_preview(page)
+        groups = page_groups(page)
+        counts = {}
+        for mask in page.masks:
+            card = groups[mask["group"]]
+            counts[card] = counts.get(card, 0) + 1
+            self.add_choice(f"Card {card} · Box {counts[card]}", ("mask", mask["id"]),
+                            mask["id"] not in page.excluded, page.saved)
+        for index, note in enumerate(page.corrections + page.pearls):
+            text = note.get("correction") or note["text"]
+            self.add_choice(note["topic"] + " · " + text, ("extra", index), index in page.approved, page.saved)
+
+    def add_choice(self, text, data, checked, saved):
+        item = QListWidgetItem(text)
+        item.setData(Qt.ItemDataRole.UserRole, data)
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        if saved:
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+        self.checklist.addItem(item)
+
+    def selection_changed(self, item):
+        page = self.current()
+        kind, key = item.data(Qt.ItemDataRole.UserRole)
+        checked = item.checkState() == Qt.CheckState.Checked
+        target = page.excluded if kind == "mask" else page.approved
+        if checked == (kind == "extra"):
+            target.add(key)
+        else:
+            target.discard(key)
+        self.draw_preview(page)
+
+    def selected_pages(self):
+        return [page for index, page in enumerate(self.pages) if not page.saved and
+                self.thumbnails.item(index).checkState() == Qt.CheckState.Checked]
+
+    def prepare(self):
+        current = self.current()
+        pages = self.selected_pages() if self.scope.currentIndex() else [current] if current and not current.saved else []
+        if not pages:
+            self.status.setText("Choose a page to prepare.")
+            return
+        if self.mode.checkedId() == 0:
+            self.status.setText("Drag over the page to draw a mask. Uncheck a mask to omit it.")
+            return
+        config = settings()
+        ai = self.mode.checkedId() == 2
+        store = Store(mw.pm.base)
+        instruction = self.prompt.text().strip() or "Create focused recall cards for this material."
+
+        def run_ocr(stop):
+            requests = []
+            for page in pages:
+                if stop.is_set():
+                    break
+                request = ocr_page(page, config)
+                if not page.masks:
+                    page.masks = ocr_masks(page, request, config)
+                requests.append((page, request))
+            return requests
+
+        def run_ai(stop, requests):
+            outline = "\n".join(f"{page.title}: " + " ".join(word.text for word in request.words[:12])
+                                for page, request in requests)[:700]
+            for page, request in requests:
+                if stop.is_set():
+                    return
+                result = analyze(page, request, config, store, stop,
+                          instruction + f"\nWork on {page.title}. Use layout, headings, whitespace, and OCR "
+                          "to keep distinct sections separate. Remove incidental masks, then group or add "
+                          "masks by recall target. Other page headings are background only.\n" + outline, page.masks)
+                if stop.is_set():
+                    return
+                page.masks = result["masks"]
+                page.corrections, page.pearls = result["corrections"], result["pearls"]
+                page.excluded.intersection_update(mask["id"] for mask in page.masks)
+                page.approved = {i for i, note in enumerate(page.corrections + page.pearls)
+                                 if config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
+
+        def after_ocr(requests):
+            self.refresh()
+            if not ai:
+                return
+            provider = config.get("smart_provider", "chatgpt")
+            provider_message = ("Send the selected images, OCR text and study instructions to ChatGPT? "
+                                "OpenAI may use credits if enabled in ChatGPT Settings → Usage."
+                                if provider == "chatgpt" else "Refine the OCR masks with your local Ollama model?")
+            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}",
+                       parent=self, defaultno=True):
+                self.work(lambda stop: run_ai(stop, requests), lambda _: self.refresh(), "Refining masks with AI…")
+
+        self.work(run_ocr, after_ocr, "Running local OCR…")
+
+    def split_page(self):
+        page = self.current()
+        if not page or page.saved:
+            return
+        if page.masks and not askUser("Replace this page’s current draft with separate slide previews?",
+                                     parent=self, defaultno=True):
+            return
+        config = settings()
+        if config.get("smart_provider", "chatgpt") == "chatgpt" and not askUser(
+            "Send this page and its OCR to ChatGPT to detect individual slide boundaries? "
+            "OpenAI may use credits if enabled in ChatGPT Settings → Usage.", parent=self, defaultno=True
+        ):
+            return
+        store = Store(mw.pm.base)
+        row = self.thumbnails.currentRow()
+        included = [p in self.selected_pages() for p in self.pages]
+
+        def run(stop):
+            request = ocr_page(page, config)
+            result = analyze(page, request, config, store, stop,
+                             "This is page segmentation. Find separate printed slides or note sections "
+                             "using visual borders, whitespace, layout and OCR headers. ADD one rectangle per "
+                             "complete section, including its title and body. Use normalized box geometry "
+                             "instead of word IDs. Return no explanation or educational entries. If there is "
+                             "only one section, return no operations.", [])
+            crops = sorted((mask["box"] for mask in result["masks"]), key=lambda box: (round(box[1], 1), box[0]))
+            if len(crops) < 2:
+                raise ValueError("The AI did not find multiple sections on this page.")
+            return [Page(f"{page.title} · Slide {i}", page.image.copy(
+                round(x * request.width), round(y * request.height),
+                round(w * request.width), round(h * request.height)))
+                for i, (x, y, w, h) in enumerate(crops, 1)]
+
+        def finish(sections):
+            self.populate(self.pages[:row] + sections + self.pages[row + 1:], row)
+            for index, include in enumerate(included[:row] + [included[row]] * len(sections) + included[row + 1:]):
+                self.thumbnails.item(index).setCheckState(Qt.CheckState.Checked if include else Qt.CheckState.Unchecked)
+
+        self.work(run, finish, "Finding slide boundaries…")
+
+    def work(self, task, finish, message):
+        if self.stop:
+            return
+        stop = self.stop = Cancellation()
+        for control in [*self.controls, self.checklist, self.thumbnails]:
+            control.setEnabled(False)
+        self.status.setText(message)
+
+        def done(future):
+            self.stop = None
+            for control in [*self.controls, self.checklist, self.thumbnails]:
+                control.setEnabled(True)
+            try:
+                result = future.result()
+                if not stop.is_set():
+                    finish(result)
+                if not self.stop:
+                    self.status.setText("Work cancelled." if stop.is_set() else "Review the pages and save the ones you want.")
+            except Exception as error:
+                self.status.setText("Work cancelled." if stop.is_set() else str(error))
+            self.refresh()
+
+        mw.taskman.run_in_background(lambda: task(stop), done, uses_collection=False)
+
+    def cancel_work(self):
+        if self.stop:
+            self.stop.set()
+
+    def reject(self):
+        if self.stop:
+            self.cancel_work()
+            return
+        super().reject()
+
+    def save_pages(self):
+        if mw.col is not self.col:
+            showWarning("Reopen this workspace in the current profile.", parent=self)
+            return
+        config = settings()
+        pages = [(page, *native_fields(page, config)) for page in self.selected_pages()]
+        pages = [(page, masks, extra) for page, masks, extra in pages if masks]
+        if not pages:
+            self.status.setText("Select at least one page with an included mask.")
+            return
+        model = note_type(self.col)
+        indices = self.col._backend.get_image_occlusion_fields(model["id"])
+        deck_id = self.col.decks.current()["id"]
+        count = 0
+        try:
+            for page, masks, extra in pages:
+                note = self.col.new_note(model)
+                filename = self.col.media.write_data("smart-occlusion.png", image_bytes(page.image))
+                note.fields[indices.image] = f'<img src="{html.escape(filename, quote=True)}">'
+                note.fields[indices.occlusions] = masks
+                note.fields[indices.header] = html.escape(page.title)
+                note.fields[indices.back_extra] = extra
+                self.col.add_note(note, deck_id)
+                page.saved = True
+                count += 1
+                self.thumbnails.item(self.pages.index(page)).setCheckState(Qt.CheckState.Unchecked)
+        except Exception as error:
+            self.status.setText(f"Saved {count} page(s) before an error: {error}")
+        else:
+            self.status.setText(f"Saved {count} page(s) as native Image Occlusion notes.")
+        self.refresh()
+        if count:
+            mw.reset()
+
+
+def open_workspace(editor=None):
+    try:
+        note_type(mw.col)
+        Workspace(editor).exec()
+    except Exception as error:
+        showWarning(str(error))
+
+
+def add_editor_button(buttons, editor):
+    if editor.addMode:
+        buttons.append(editor.addButton(None, "smart-image-workspace", open_workspace,
+                                       label="Smart Image Occlusion", disables=False))
+
+
+def install():
+    action = QAction("Smart Image Occlusion", mw)
+    action.triggered.connect(lambda: open_workspace())
+    mw.form.menuTools.addAction(action)
+    gui_hooks.editor_did_init_buttons.append(add_editor_button)

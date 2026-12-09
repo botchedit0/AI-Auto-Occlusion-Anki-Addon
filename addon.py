@@ -36,3 +36,6 @@ def init():
     gui_hooks.editor_mask_editor_did_load_image.append(on_mask_editor_image_loaded)
     gui_hooks.webview_did_receive_js_message.append(handle_messages)
     gui_hooks.card_will_show.append(card_html)
+    # Defer PDF workspace imports and setup until Anki initializes its main window.
+    from .smart_workspace import install
+    install()
