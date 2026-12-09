@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import socket
 import tempfile
 import threading
@@ -183,6 +184,42 @@ def endpoint(doc, name):
     return url
 
 
+def verify_macos_signature(key, message, signature):
+    """Verify RS256 using the macOS system OpenSSL command."""
+    def der(tag, data):
+        size = len(data)
+        if size < 128:
+            length = bytes([size])
+        else:
+            encoded = size.to_bytes((size.bit_length() + 7) // 8, "big")
+            length = bytes([128 + len(encoded)]) + encoded
+        return bytes([tag]) + length + data
+
+    def integer(value):
+        raw = decode(value).lstrip(b"\x00") or b"\x00"
+        return der(2, (b"\x00" if raw[0] & 128 else b"") + raw)
+
+    rsa_key = der(48, integer(key["n"]) + integer(key["e"]))
+    rsa_algorithm = bytes.fromhex("300d06092a864886f70d0101010500")
+    public_key = der(48, rsa_algorithm + der(3, b"\x00" + rsa_key))
+    pem = b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(public_key) + b"-----END PUBLIC KEY-----\n"
+
+    with tempfile.TemporaryDirectory() as folder:
+        public_path = Path(folder) / "public.pem"
+        signature_path = Path(folder) / "signature"
+        public_path.write_bytes(pem)
+        signature_path.write_bytes(signature)
+        try:
+            result = subprocess.run(
+                ["/usr/bin/openssl", "dgst", "-sha256", "-verify", str(public_path),
+                 "-signature", str(signature_path)],
+                input=message, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError("Could not verify ChatGPT sign-in with the macOS system OpenSSL.") from None
+        return result.returncode == 0
+
+
 def verify_signature(key, message, signature):
     if os.name == "nt":
         # Windows ships .NET RSA verification. Only public material crosses stdin.
@@ -198,7 +235,9 @@ def verify_signature(key, message, signature):
             "[Console]::Write($ok)"
         )
         return powershell(script, json.dumps(payload).encode()) == b"True"
-    # Use host cryptography when available outside the Windows target.
+    if sys.platform == "darwin":
+        return verify_macos_signature(key, message, signature)
+    # Use host cryptography on other platforms.
     try:
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
         from cryptography.hazmat.primitives import hashes
