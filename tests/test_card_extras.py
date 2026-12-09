@@ -30,6 +30,14 @@ class CardExtrasTest(unittest.TestCase):
         self.assertIn("A &lt; B", answer(7))
         self.assertIn(".card7 .smart-io-card-7",field)
 
+    def test_saved_group_color_controls_active_native_mask(self):
+        inactive = '<span class="cloze-inactive" data-shape="rect" data-fill="hsl(42,85%,66%)"></span>'
+        active = '<span class="cloze" data-shape="rect" data-fill="hsl(180,85%,66%)"></span>'
+        card = SimpleNamespace(ord=1)
+        self.assertEqual(extras.card_html(inactive, card, "reviewQuestion"), inactive)
+        self.assertIn("--active-shape-color:hsl(180,85%,66%)",
+                      extras.card_html(inactive + active, card, "reviewQuestion"))
+
     def test_targets_checked_after_edits(self):
         before = [dict(id="answer", group="motor",locked=False,box=[0,0,.1,.1])]
         label = dict(topic="Motor function",mask_id="answer")

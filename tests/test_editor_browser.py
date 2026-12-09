@@ -66,7 +66,7 @@ class TestEditor(unittest.TestCase):
                 window.getNoteInfo=()=>({fields:["previous"],id:"16",mid:"1"});
                 window.extra="previous"; window.setFields=(names,values)=>{window.extra=values[0]};
                 window.pycmd = async (cmd,cb) => {
-                    if(cmd.startsWith("smartOcclusionPanel")) return;
+                    if(cmd.startsWith("smartOcclusionPanel") || cmd.startsWith("smartOcclusionSavePrompt:")) return;
                     if(cmd==="smartOcclusionInfo") return cb({model:"test fixture",provider:"test",saved:true,modern:true,reserved:[3]});
                     if(cmd.startsWith("smartOcclusionExtra:")){
                         const payload=JSON.parse(cmd.slice(cmd.indexOf(":")+1));
@@ -106,18 +106,24 @@ class TestEditor(unittest.TestCase):
             self.assertIn("USMLE Step 2 CK", instruction)
             page.get_by_role("button",name="Analyze Image").click()
             page.get_by_text("1 proposed edits",exact=False).wait_for()
-            page.get_by_role("textbox").fill("Move the answer")
             page.get_by_role("button",name="Modify Existing Masks").click()
-            page.wait_for_function("document.querySelectorAll('dialog input[type=checkbox]').length===2")
+            mask = page.get_by_role("checkbox", name="Card 4", exact=True)
+            mask.uncheck()
+            self.assertFalse(mask.is_checked())
+            mask.check()
+            page.get_by_role("textbox").fill("Move the answer")
+            page.get_by_role("button",name="Analyze Image").click()
+            page.wait_for_function("document.querySelectorAll('dialog .smart-explanations input[type=checkbox]').length===2")
             self.assertEqual(calls[1]["masks"][0]["id"],"answer")
             self.assertEqual(calls[1]["history"][0]["instruction"],instruction)
             page.get_by_role("button",name="Undo AI Changes").click()
-            self.assertEqual(len(page.get_by_role("checkbox").all()),1)
-            page.get_by_role("checkbox").check()
+            self.assertEqual(len(page.locator(".smart-explanations input").all()),1)
+            page.locator(".smart-explanations input").check()
             page.get_by_role("button",name="Accept Changes").click()
             page.get_by_text("Applied to the native editor.").wait_for()
             self.assertIn("Fixture pearl",page.evaluate("extra"))
             self.assertEqual(page.evaluate("objects[1].shape.ordinal"),4)
+            self.assertRegex(page.evaluate("objects[1].shape.fill"),r"^hsl\(\d+,85%,66%\)$")
             page.on("dialog",lambda dialog:dialog.accept())
             page.get_by_role("button",name="Undo AI Changes").click()
             page.get_by_text("Undid the last AI change.").wait_for()

@@ -1,6 +1,7 @@
 """Serialize approved explanations in native Back Extra, scoped by native card ordinal."""
 import html
 import re
+from html.parser import HTMLParser
 
 # Mark only add-on-owned blocks. All user/model text inside these blocks is escaped.
 BLOCK = re.compile(r'<!--smart-io:(\d+):(\d+)--><style>[^<]*</style>'
@@ -44,8 +45,29 @@ def update_extras(before, lines, moves):
     return after
 
 
+class ReviewMaskColors(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.colors = set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if not {"cloze", "cloze-highlight"}.intersection((attrs.get("class") or "").split()):
+            return
+        color = attrs.get("data-fill") or ""
+        if re.fullmatch(r"hsl\(\d{1,3},85%,66%\)", color) and attrs.get("data-shape") == "rect":
+            self.colors.add(color)
+
+
 def card_html(source, card, kind):
     """Desktop reviewer and Browser preview receive only the matching explanation."""
+    if ",85%,66%)" in source:
+        masks = ReviewMaskColors()
+        masks.feed(source)
+        if len(masks.colors) == 1:
+            color = next(iter(masks.colors))
+            source = ("<style>#image-occlusion-canvas{--active-shape-color:" + color
+                      + "}</style>" + source)
     if "<!--smart-io:" not in source:
         return source
     ordinal = card.ord + 1

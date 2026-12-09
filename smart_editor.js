@@ -198,9 +198,70 @@
         const locations = new Map();
         for (const [group, members] of buckets(masks)) {
             const card = numbers.get(group);
-            if (card) members.forEach((m, index) => locations.set(m.id, {card, index}));
+            if (card) members.forEach((m, index) => locations.set(m.id, {card, index, count:members.length}));
         }
         return locations;
+    }
+
+    function maskHue(card) {
+        // A golden-angle step separates neighboring cards without a fixed palette limit.
+        return Math.round(((card - 1) * 137.508 + 42) % 360);
+    }
+
+    function nativeFill(s, mask, card) {
+        if (mask.locked || !card) return mask.fill;
+        if (s.info.groupColors !== false) return `hsl(${maskHue(card)},85%,66%)`;
+        return /^hsl\(\d{1,3},85%,66%\)$/.test(mask.fill) ? undefined : mask.fill;
+    }
+
+    function maskLabel(location) {
+        if (location.count === 1) return String(location.card);
+        let suffix = "";
+        for (let index = location.index + 1; index > 0; index = Math.floor((index - 1) / 26)) {
+            suffix = String.fromCharCode(97 + (index - 1) % 26) + suffix;
+        }
+        return location.card + suffix;
+    }
+
+    function renderSelection(s, numbers, locations, busy) {
+        s.maskList.replaceChildren();
+        for (const [group, members] of buckets(s.draft)) {
+            const card = numbers.get(group);
+            if (!card) continue;
+            const row = element("div");
+            const choices = members.filter(mask => !mask.locked);
+            const checkbox = (title, masks) => {
+                const label = element("label");
+                label.style.display = "block";
+                const input = element("input");
+                input.type = "checkbox";
+                const count = masks.filter(mask => !s.excluded.has(mask.id)).length;
+                input.checked = count === masks.length;
+                input.indeterminate = count > 0 && count < masks.length;
+                input.disabled = busy || masks.length === 0;
+                input.onchange = () => {
+                    for (const mask of masks) {
+                        if (input.checked) s.excluded.delete(mask.id);
+                        else s.excluded.add(mask.id);
+                    }
+                    render(s);
+                    s.maskList.querySelector(`[data-mask-choice="${input.dataset.maskChoice}"]`)?.focus();
+                };
+                input.dataset.maskChoice = title.split(" ")[1];
+                label.append(input, document.createTextNode(" " + title));
+                return label;
+            };
+            row.append(checkbox("Card " + card + (choices.length ? "" : " · Protected"), choices));
+            if (members.length > 1) {
+                const children = element("div");
+                children.style.marginInlineStart = "1.5em";
+                for (const mask of choices) {
+                    children.append(checkbox("Mask " + maskLabel(locations.get(mask.id)), [mask]));
+                }
+                row.append(children);
+            }
+            s.maskList.append(row);
+        }
     }
 
     function render(s) {
@@ -208,7 +269,7 @@
         s.run.disabled = busy;
         s.modify.disabled = busy || !s.draft.length;
         s.cancel.disabled = !s.pending;
-        s.apply.disabled = busy || !s.proposals.length;
+
         s.undo.disabled = busy || (!s.proposals.length && !s.applied);
         s.close.disabled = Boolean(s.applying);
         s.input.disabled = busy;
@@ -217,16 +278,18 @@
         for (const old of s.figure.querySelectorAll("span")) old.remove();
         const numbers = cardNumbers(s, s.draft);
         const locations = maskLocations(s.draft, numbers);
+        s.apply.disabled = busy || (!s.proposals.length && !s.draft.some(mask =>
+            s.excluded.has(mask.id) || nativeFill(s, mask, numbers.get(mask.group)) !== mask.fill));
+        renderSelection(s, numbers, locations, busy);
         for (const mask of s.draft) {
             const location = locations.get(mask.id);
             if (!location) continue;
             const region = element("span");
             const concept = s.proposals.flatMap(p => p.notes).find(n => locations.get(n.mask_id)?.card === location.card)?.topic || mask.group;
             region.title = "Card " + location.card + " · " + concept + " · " + mask.id;
-            const badge = element("b", String(location.card));
+            const badge = element("b", maskLabel(location));
             badge.style.cssText = "position:absolute;left:0;top:0;background:#332b17;color:white;padding:0 3px;font: bold 11px sans-serif;pointer-events:none";
-            // A golden-angle step separates neighboring cards without a fixed palette limit.
-            const hue = ((location.card - 1) * 137.508 + 42) % 360;
+            const hue = maskHue(location.card);
             const colored = s.info?.groupColors !== false;
             if (colored) badge.style.backgroundColor = `hsl(${hue}, 54%, 20%)`;
             region.append(badge);
@@ -234,7 +297,8 @@
             Object.assign(region.style, {position:"absolute", boxSizing:"border-box", border:"1px solid #64521f",
                 borderColor:colored ? `hsl(${hue}, 70%, 28%)` : "#64521f",
                 background:colored ? `hsla(${hue}, 85%, 66%, .76)` : "rgba(255,209,75,.72)", left:x*100+"%", top:y*100+"%", width:w*100+"%", height:h*100+"%"});
-            if (!busy && !mask.locked) editRectangle(s, region, mask);
+            if (s.excluded.has(mask.id)) region.style.opacity = ".28";
+            if (!busy && !mask.locked && !s.excluded.has(mask.id)) editRectangle(s, region, mask);
             s.figure.append(region);
         }
         s.education.textContent = "";
@@ -309,6 +373,7 @@
             ].map(note => ({...note, approved:false}));
             s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
             s.draft = result.masks;
+            s.maskPicker.open = true;
             s.history.push({instruction:pending.instruction, operations:result.changes,
                 noteSuggestions:notes.map(({mask_id, topic, text}) => ({mask_id, topic, text}))});
             s.input.value = "";
@@ -338,17 +403,28 @@
         assertFresh(s);
         s.info = await bridge("smartOcclusionInfo");
         assertFresh(s);
-        const from = buckets(s.baseline.masks), to = buckets(s.draft);
+        const ordinals = cardNumbers(s, s.draft);
+        const selected = s.draft.filter(mask => !s.excluded.has(mask.id)).map(mask => {
+            const fill = nativeFill(s, mask, ordinals.get(mask.group));
+            if (fill === mask.fill) return mask;
+            const updated = {...mask};
+            if (fill === undefined) delete updated.fill;
+            else updated.fill = fill;
+            return updated;
+        });
+        const from = buckets(s.baseline.masks), to = buckets(selected);
         const lost = [...from.keys()].filter(k => !to.has(k)
             || !from.get(k).some(old => to.get(k).some(m => m.id === old.id)));
         if (s.info.saved && from.size && !to.size)
             throw new Error("This edit would remove every mask from a saved note. Keep a card group or cancel.");
         if (s.info.saved && lost.length && !confirm("Removing or combining these card groups may retire "
             + "existing cards and affect access to their review history: " + lost.join(", ") + ". Apply anyway?")) return;
-        const ordinals = cardNumbers(s, s.draft);
-        const targets = maskLocations(s.draft, ordinals);
+        const targets = maskLocations(selected, ordinals);
         const lines = s.proposals.flatMap(p => p.notes).filter(n => n.approved && targets.has(n.mask_id))
-            .map(n => ({...targets.get(n.mask_id), text:n.text, topic:n.topic}));
+            .map(n => {
+                const {card, index} = targets.get(n.mask_id);
+                return {card, index, text:n.text, topic:n.topic};
+            });
         const moves = [];
         for (const [id, old] of maskLocations(s.baseline.masks, ordinals)) {
             const dest = targets.get(id);
@@ -396,15 +472,16 @@
                 children.forEach((o,i) => identity.set(o, group[i].id));
             }
             const result = snapshot(s);
-            if (result.masks.length !== s.draft.length) throw new Error("Some masks were too small for the native editor.");
+            if (result.masks.length !== selected.length) throw new Error("Some masks were too small for the native editor.");
             if (updates) fields(s, updates.fields);
             s.editor.redraw();
             globalThis.saveOcclusions();
             await globalThis.saveNow();
-            s.applied = {original, pinned, undoExtra:updates?.undo, historyLength:s.proposals[0].historyLength};
+            s.applied = {original, pinned, undoExtra:updates?.undo, historyLength:s.proposals[0]?.historyLength ?? s.history.length};
             s.baseline = snapshot(s);
             s.draft = s.baseline.masks;
             s.proposals = [];
+            s.excluded.clear();
             s.status.textContent = "Applied to the native editor.";
         } catch (error) {
             for (const [o, value] of pinned) o.ordinal = value;
@@ -447,6 +524,7 @@
             await globalThis.saveNow();
             s.baseline = snapshot(s);
             s.draft = s.baseline.masks;
+            s.excluded.clear();
             s.history.length = record.historyLength;
             s.applied = null;
         }
@@ -482,7 +560,7 @@
                 const fresh = snapshot(current);
                 if (!same(fresh.masks, current.baseline.masks)) {
                     current.baseline = fresh; current.draft = fresh.masks;
-                    current.applied = null; current.proposals = [];
+                    current.applied = null; current.proposals = []; current.excluded.clear();
                 }
                 await connection(current);
                 render(current); showPanel(current);
@@ -491,7 +569,7 @@
         }
         if (current) resetImage();
         const s = {image, src:image.src, canvas:globalThis.canvas, editor:globalThis.maskEditor,
-            noteId:globalThis.getNoteId?.(), history:[], proposals:[]};
+            noteId:globalThis.getNoteId?.(), history:[], proposals:[], excluded:new Set()};
         current = s;
         s.dialog = element("dialog");
         s.dialog.setAttribute("aria-label", "Smart Occlusion");
@@ -572,13 +650,21 @@
         s.input.placeholder = "For example, keep the structures visible and hide only their labels.";
         s.status = element("p"); s.status.setAttribute("role","status");
         s.education = element("div");
+        s.education.className = "smart-explanations";
         s.settings = button("Settings", async () => {
             await new Promise(resolve => pycmd("smartOcclusionSettings", resolve));
             await connection(s);
             render(s);
         });
         s.run = button("Analyze Image", () => run(s));
-        s.modify = button("Modify Existing Masks", () => run(s));
+        s.maskPicker = element("details");
+        s.maskList = element("div");
+        s.maskPicker.append(element("summary", "Choose masks to save"), s.maskList);
+        s.modify = button("Modify Existing Masks", () => {
+            s.maskPicker.open = true;
+            s.maskPicker.scrollIntoView({block:"nearest"});
+            s.maskPicker.querySelector("summary").focus();
+        });
         s.cancel = button("Cancel request", () => cancel(s));
         s.apply = button("Accept Changes", () => commit(s, apply));
         s.undo = button("Undo AI Changes", () => commit(s, undo));
@@ -601,7 +687,7 @@
         const footer = element("footer");
         footer.append(s.undo, s.apply, s.close);
         s.dialog.append(style, header, s.status, s.figure, presetLabel, s.preset, heading, s.input, requests,
-            s.education, footer);
+            s.maskPicker, s.education, footer);
         s.dialog.oncancel = event => {
             event.preventDefault();
             if (!s.applying) dismissPanel(s);
