@@ -26,9 +26,28 @@ if ! command -v tesseract >/dev/null; then
     exit 1
 fi
 
-base=$(mktemp -d "${TMPDIR:-/tmp}/anki-smart-test.XXXXXXXX")
+case "${1:-}" in
+    --fresh) base=$(mktemp -d "${TMPDIR:-/tmp}/anki-smart-test.XXXXXXXX") ;;
+    "")
+        base="$HOME/Library/Application Support/AnkiSmartOcclusion/isolated-v1"
+        for path in "${base%/*}" "$base" "$base/addons21" "$base/addons21/anki_smart_occlusion"; do
+            [[ ! -L "$path" ]] || { echo "Refusing to use a symlink: $path" >&2; exit 1; }
+        done
+        if [[ ! -d "$base" ]]; then
+            mkdir -p "$base"
+            touch "$base/.smart-occlusion-isolated"
+        fi
+        [[ -f "$base/.smart-occlusion-isolated" ]] || { echo "Unrecognized Anki test folder: $base" >&2; exit 1; }
+        ;;
+    *) echo "Usage: $0 [--fresh]" >&2; exit 1 ;;
+esac
+
 addon="$base/addons21/anki_smart_occlusion"
 mkdir -p "$addon"
-cp "$repo"/*.py "$repo"/*.js "$repo"/{config.json,config.md,manifest.json,LICENSE} "$addon/"
-printf 'Temporary Anki base: %s\nTo reopen this session after quitting Anki, run:\n  %q -b %q\n' "$base" "$exe" "$base"
+for file in "$repo"/*.py "$repo"/*.js "$repo"/{config.json,config.md,manifest.json,LICENSE}; do
+    target="$addon/${file##*/}"
+    [[ ! -L "$target" ]] || { echo "Refusing to overwrite a symlink: $target" >&2; exit 1; }
+    cp "$file" "$target"
+done
+printf 'Isolated Anki base: %s\n' "$base"
 exec "$exe" -b "$base"

@@ -209,3 +209,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Local Anki data and add-on settings
+smart-occlusion-auth/
+user_files/
+meta.json
+prefs21.db*
+collection.anki2*
+anki-smart-test.*
+anki-smart-test-*

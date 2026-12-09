@@ -26,6 +26,14 @@ def handle_smart_message(message, editor):
         return False
     web = editor.web
     key = id(web)
+    if message.startswith("smartOcclusionSavePrompt:"):
+        prompt = message.partition(":")[2]
+        if len(prompt) <= 4000:
+            config = settings()
+            if config.get("smart_last_prompt", "") != prompt:
+                config["smart_last_prompt"] = prompt
+                mw.addonManager.writeConfig(__name__, config)
+        return True
     if message in ("smartOcclusionPanelOpen", "smartOcclusionPanelClosed"):
         window = web.window()
         if message == "smartOcclusionPanelOpen":
@@ -162,6 +170,6 @@ def editor_info(editor):
     provider = config.get("smart_provider", "chatgpt")
     account = config.get("smart_account", "")
     connected = provider == "ollama" or bool(account and Store(mw.pm.base).labels().get(account, ("", False))[1])
-    return {"groupColors": config.get("smart_group_colors", True), "connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
+    return {"lastPrompt": config.get("smart_last_prompt", ""), "groupColors": config.get("smart_group_colors", True), "connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
             "provider": config.get("smart_provider", "chatgpt"), "modern": NewEditor != Editor
             and isinstance(editor, NewEditor)}

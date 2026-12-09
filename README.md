@@ -152,15 +152,15 @@ In Smart Occlusion, each box shows its native card number. Boxes grouped into on
 
 Smart Occlusion follows the target mask when you regroup or remove it through the panel. Undo restores the prior Back Extra along with the prior masks. To verify a slide, create two card groups, approve a different pearl for each, and preview both answers in Browse.
 
-### Temporary profile on Intel macOS
+### Isolated profile on Intel macOS
 
 Quit Anki with **Command-Q**. From this checkout, run
 `./scripts/Start-IsolatedAnki.command` in Terminal. The launcher uses your
-installed Anki and Tesseract and creates a fresh temporary Anki base with the
+installed Anki and Tesseract and opens a dedicated local Anki base with the
 add-on already staged. Complete Anki's first-run prompts, leave AnkiWeb sync
 disconnected, and open **Add → Image Occlusion → Smart Occlusion**.
 
-Each launch creates a new test collection. Terminal prints the folder and
-command for reopening the same collection while the temporary folder exists.
-After quitting Anki, you can move that folder to Trash. For a custom app
+The launcher reuses the isolated collection, account session, and settings when
+you reopen it. Run `./scripts/Start-IsolatedAnki.command --fresh` for a separate
+temporary collection. Terminal prints the active data folder. For a custom app
 location, run `ANKI_APP="/path/to/Anki.app" ./scripts/Start-IsolatedAnki.command`.

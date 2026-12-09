@@ -278,6 +278,7 @@
             if (!s.info.model || s.info.connected === false) throw new Error("Open Settings and choose a vision model.");
             const instruction = s.input.value.trim();
             if (!instruction) throw new Error("Enter an instruction for this image.");
+            pycmd("smartOcclusionSavePrompt:" + instruction);
             const bitmap = element("canvas");
             bitmap.width = s.image.naturalWidth;
             bitmap.height = s.image.naturalHeight;
@@ -559,7 +560,11 @@
         for (const [name, prompt] of studyPrompts) s.preset.add(new Option(name, prompt));
         s.input.value = s.preset.value = studyPrompts[0][1];
         s.customPrompt = "";
-        s.preset.onchange = () => { s.input.value = s.preset.value || s.customPrompt; };
+        s.preset.onchange = () => {
+            s.input.value = s.preset.value || s.customPrompt;
+            pycmd("smartOcclusionSavePrompt:" + s.input.value.trim());
+        };
+        s.input.onchange = () => pycmd("smartOcclusionSavePrompt:" + s.input.value.trim());
         s.input.oninput = () => {
             s.preset.value = "";
             s.customPrompt = s.input.value;
@@ -604,7 +609,15 @@
         s.dialog.onclose = () => { if (s.pending) cancel(s); };
         document.body.append(s.dialog);
         await connection(s);
-        if (isCurrent(s)) { render(s); showPanel(s); }
+        if (isCurrent(s)) {
+            if (s.info.lastPrompt) {
+                s.input.value = s.info.lastPrompt;
+                s.preset.value = s.info.lastPrompt;
+                if (!s.preset.value) s.customPrompt = s.info.lastPrompt;
+            }
+            render(s);
+            showPanel(s);
+        }
     }
 
     function addButtons(container) {
