@@ -2,7 +2,7 @@
 from threading import Event
 
 from aqt import mw
-from aqt.qt import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton
+from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton
 from aqt.utils import showInfo, showWarning
 
 from .smart_inference import models
@@ -46,6 +46,12 @@ def show_settings(editor, cancel_account):
     colors.addItem("Single yellow color", False)
     colors.setCurrentIndex(0 if config.get("smart_group_colors", True) else 1)
     form.addRow("Preview mask colors", colors)
+    corrections = QCheckBox("Auto-select all corrections")
+    corrections.setChecked(config.get("smart_auto_corrections", False))
+    pearls = QCheckBox("Auto-select all study pearls")
+    pearls.setChecked(config.get("smart_auto_pearls", False))
+    form.addRow("Back Extra", corrections)
+    form.addRow(pearls)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)
@@ -145,13 +151,16 @@ def show_settings(editor, cancel_account):
 
     def save():
         text = instructions.toPlainText()
-        group_colors = colors.currentData()
-        if (not model.currentData() and group_colors != config.get("smart_group_colors", True)
+        preferences = dict(smart_group_colors=colors.currentData(),
+                           smart_auto_corrections=corrections.isChecked(),
+                           smart_auto_pearls=pearls.isChecked())
+        if (not model.currentData()
+                and any(value != config.get(key, key == "smart_group_colors") for key, value in preferences.items())
                 and provider.currentData() == config.get("smart_provider", "chatgpt")
                 and (accounts.currentData() or "") == (config.get("smart_account") or "")
                 and text == config.get("smart_instructions", "")):
             latest = settings()
-            latest["smart_group_colors"] = group_colors
+            latest.update(preferences)
             mw.addonManager.writeConfig(__name__, latest)
             dialog.accept()
             return
@@ -159,7 +168,8 @@ def show_settings(editor, cancel_account):
             showWarning("Choose a discovered vision model and use at most 4,000 characters of instructions.", parent=dialog)
             return
         latest = settings()
-        latest.update(smart_group_colors=group_colors, smart_provider=provider.currentData(), smart_model=model.currentData(),
+        latest.update(preferences)
+        latest.update(smart_provider=provider.currentData(), smart_model=model.currentData(),
                       smart_account=accounts.currentData(), smart_instructions=text)
         mw.addonManager.writeConfig(__name__, latest)
         dialog.accept()

@@ -367,10 +367,10 @@
             if (pending.cancelled) throw new Error("Analysis cancelled.");
             if (result.error) throw new Error(result.error);
             const notes = [
-                ...result.corrections.map(c => ({...c, kind:"Corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
-                ...result.pearls.map(p => ({...p, kind:"Study pearls", text:"Study pearl: " + p.text})),
-                ...result.extra.map(e => ({...e, kind:"Explanations"})),
-            ].map(note => ({...note, approved:false}));
+                ...result.corrections.map(c => ({...c, approved:Boolean(s.info.autoCorrections), kind:"Corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
+                ...result.pearls.map(p => ({...p, approved:Boolean(s.info.autoPearls), kind:"Study pearls", text:"Study pearl: " + p.text})),
+                ...result.extra.map(e => ({...e, approved:false, kind:"Explanations"})),
+            ];
             s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
             s.draft = result.masks;
             s.maskPicker.open = true;
@@ -652,8 +652,15 @@
         s.education = element("div");
         s.education.className = "smart-explanations";
         s.settings = button("Settings", async () => {
+            const previous = s.info;
             await new Promise(resolve => pycmd("smartOcclusionSettings", resolve));
             await connection(s);
+            for (const note of s.proposals.flatMap(proposal => proposal.notes)) {
+                const setting = {"Corrections":"autoCorrections", "Study pearls":"autoPearls"}[note.kind];
+                if (setting && Boolean(previous[setting]) !== Boolean(s.info[setting])) {
+                    note.approved = Boolean(s.info[setting]);
+                }
+            }
             render(s);
         });
         s.run = button("Analyze Image", () => run(s));
@@ -661,9 +668,8 @@
         s.maskList = element("div");
         s.maskPicker.append(element("summary", "Choose masks to save"), s.maskList);
         s.modify = button("Modify Existing Masks", () => {
-            s.maskPicker.open = true;
-            s.maskPicker.scrollIntoView({block:"nearest"});
-            s.maskPicker.querySelector("summary").focus();
+            s.maskPicker.open = !s.maskPicker.open;
+            if (s.maskPicker.open) s.maskPicker.scrollIntoView({block:"nearest"});
         });
         s.cancel = button("Cancel request", () => cancel(s));
         s.apply = button("Accept Changes", () => commit(s, apply));

@@ -170,6 +170,8 @@ def editor_info(editor):
     provider = config.get("smart_provider", "chatgpt")
     account = config.get("smart_account", "")
     connected = provider == "ollama" or bool(account and Store(mw.pm.base).labels().get(account, ("", False))[1])
-    return {"lastPrompt": config.get("smart_last_prompt", ""), "groupColors": config.get("smart_group_colors", True), "connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
+    return {"autoCorrections": config.get("smart_auto_corrections", False),
+            "autoPearls": config.get("smart_auto_pearls", False),
+            "lastPrompt": config.get("smart_last_prompt", ""), "groupColors": config.get("smart_group_colors", True), "connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
             "provider": config.get("smart_provider", "chatgpt"), "modern": NewEditor != Editor
             and isinstance(editor, NewEditor)}
