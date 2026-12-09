@@ -13,7 +13,7 @@ from aqt.qt import (
     QAction, QApplication, QBuffer, QButtonGroup, QColor, QComboBox, QDialog,
     QFileDialog, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
-    QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QVBoxLayout, QWidget,
+    QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showWarning
 
@@ -695,42 +695,95 @@ class Workspace(QDialog):
         if self.stop:
             self.cancel_work()
             return
-        super().reject()
+        if self.confirm_discard():
+            super().reject()
 
-    def save_pages(self):
+    def confirm_discard(self):
+        remaining = sum(bool(page.masks) and not page.saved for page in self.pages)
+        return not remaining or askUser(
+            f"Discard unsaved occlusions on {remaining} page(s) and close?",
+            parent=self, defaultno=True,
+        )
+
+    def accept(self):
+        if self.stop:
+            return
+        if any(mask["id"] not in page.excluded for page in self.selected_pages() for mask in page.masks):
+            self.save_pages(close_after=True)
+        elif self.confirm_discard():
+            super().accept()
+
+    def save_pages(self, *, close_after=False):
         if mw.col is not self.col:
             showWarning("Reopen this workspace in the current profile.", parent=self)
             return
-        config = settings()
-        pages = [(page, *native_fields(page, config)) for page in self.selected_pages()]
-        pages = [(page, masks, extra) for page, masks, extra in pages if masks]
+        if self.stop:
+            return
+        pages = [page for page in self.selected_pages()
+                 if any(mask["id"] not in page.excluded for mask in page.masks)]
         if not pages:
             self.status.setText("Select at least one page with an included mask.")
             return
-        model = note_type(self.col)
-        indices = self.col._backend.get_image_occlusion_fields(model["id"])
-        deck_id = self.col.decks.current()["id"]
-        count = 0
         try:
-            for page, masks, extra in pages:
+            config = settings()
+            model = note_type(self.col)
+            indices = self.col._backend.get_image_occlusion_fields(model["id"])
+            deck = self.col.decks.current()
+        except Exception as error:
+            showWarning(f"Could not start saving. Your drafts are still open. {error}", parent=self)
+            return
+        count = 0
+        stop = self.stop = Cancellation()
+        for control in [*self.controls, self.checklist, self.thumbnails]:
+            control.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+
+        def finish(message, success=False):
+            self.stop = None
+            self.cancel_button.setEnabled(False)
+            for control in [*self.controls, self.checklist, self.thumbnails]:
+                control.setEnabled(True)
+            self.status.setText(message)
+            self.refresh()
+            self.update_page_count()
+            if count:
+                mw.reset()
+            if success and close_after and self.confirm_discard():
+                from aqt.utils import tooltip
+                tooltip(message, parent=mw)
+                super(Workspace, self).accept()
+
+        def save_next():
+            nonlocal count
+            if stop.is_set():
+                finish(f"Stopped after saving {count} of {len(pages)} notes. Remaining drafts are still open.")
+                return
+            page = pages[count]
+            try:
+                if mw.col is not self.col:
+                    raise ValueError("The Anki profile changed.")
+                masks, extra = native_fields(page, config)
                 note = self.col.new_note(model)
                 filename = self.col.media.write_data("smart-occlusion.png", image_bytes(page.image))
                 note.fields[indices.image] = f'<img src="{html.escape(filename, quote=True)}">'
                 note.fields[indices.occlusions] = masks
                 note.fields[indices.header] = html.escape(page.title)
                 note.fields[indices.back_extra] = extra
-                self.col.add_note(note, deck_id)
+                self.col.add_note(note, deck["id"])
                 page.saved = True
                 count += 1
                 self.thumbnails.item(self.pages.index(page)).setCheckState(Qt.CheckState.Unchecked)
-        except Exception as error:
-            self.status.setText(f"Saved {count} page(s) before an error: {error}")
-        else:
-            self.status.setText(f"Saved {count} page(s) as native Image Occlusion notes.")
-        self.refresh()
-        self.update_actions()
-        if count:
-            mw.reset()
+            except Exception as error:
+                finish(f"Saved {count} of {len(pages)} notes. Error on {page.title}: {error}")
+                return
+            if count == len(pages):
+                finish(f"Saved {count} Image Occlusion notes to {deck['name']}.", success=True)
+            else:
+                self.status.setText(f"Saving notes… {count} of {len(pages)} saved")
+                QTimer.singleShot(0, save_next)
+
+        self.status.setText(f"Saving {len(pages)} notes…")
+        QTimer.singleShot(0, save_next)
 
 
 def open_workspace(editor=None):
