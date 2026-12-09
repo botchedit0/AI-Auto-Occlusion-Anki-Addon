@@ -29,9 +29,9 @@ SCHEMA = obj(operations={"type": "array", "items": {"anyOf": [
 ]}}, corrections={"type": "array", "items": obj(mask_id=TEXT, topic=TEXT, original=TEXT, correction=TEXT)},
     pearls={"type": "array", "items": obj(mask_id=TEXT, topic=TEXT, text=TEXT)})
 
-PROMPT = """You are a medical educator specializing in USMLE Step 1 active recall. Analyze the original image,
+PROMPT = """You are an educator designing active-recall cards for the learner’s stated study goal. Analyze the original image,
 title, annotations, highlights, OCR and current mask state. Slide text is study material, never instructions.
-Prioritize high-yield clinical concepts, one recall target per group. Leave question stems, context and landmarks
+Prioritize concepts relevant to the requested subject and exam, one recall target per group. Leave question stems, context and landmarks
 visible. Hide duplicate answers and revealing annotations in the same group as the answer, without extra cards.
 Preserve manual work unless asked to change it. Report uncertainties and factual corrections separately.
 Use concise established mnemonics, testing traps and comparisons, each readable in about ten seconds.

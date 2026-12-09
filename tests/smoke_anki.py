@@ -24,7 +24,7 @@ SMART = """[...document.querySelectorAll(".top-tool-bar-container button")]
     .find(button => button.textContent.trim() === "Smart Occlusion")"""
 APPROVAL = """[...document.querySelectorAll("dialog[open] label")]
     .find(label => label.textContent.includes("Correction:")).querySelector("input")"""
-PEARL = APPROVAL.replace("Correction:", "Step 1 pearl:")
+PEARL = APPROVAL.replace("Correction:", "Study pearl:")
 
 SOURCE = Path(__file__).resolve().parents[1]
 

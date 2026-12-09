@@ -2,6 +2,14 @@
     "use strict";
     if (window.SmartOcclusion) return;
 
+    const studyPrompts = [
+        ["Medical student · USMLE Step 1", "I am a medical student studying for USMLE Step 1. Hide the mechanism, pathway step, or distinguishing finding this slide tests. Keep the clues visible and add a brief Step 1 pearl to its matching card when useful."],
+        ["Medical student · USMLE Step 2 CK", "I am a medical student studying for USMLE Step 2 CK. Keep the clinical vignette and decision-making clues visible. Hide the diagnosis, next best test, or next step in management supported by the slide. Test one decision per card."],
+        ["Student · Course exam", "I am a student preparing for a course exam. Use the slide’s terminology. Hide key terms, definitions, or steps my instructor could ask me to recall. Leave enough context to answer each card."],
+        ["Beginner · Learn a new topic", "I am trying to learn this topic for the first time. Start with the main ideas. Hide one essential term or relationship per card and suggest a short plain-language explanation for each answer."],
+        ["Visual learner · Diagram labels", "I am trying to learn the labels on this diagram. Hide each structure’s name while keeping the structure, pointer, and nearby landmarks visible. Group repeated labels for the same structure."],
+    ];
+
     let nextRequest = 0;
 
     function element(tag, text) {
@@ -204,6 +212,7 @@
         s.undo.disabled = busy || (!s.proposals.length && !s.applied);
         s.close.disabled = Boolean(s.applying);
         s.input.disabled = busy;
+        s.preset.disabled = busy;
         s.settings.disabled = busy;
         for (const old of s.figure.querySelectorAll("span")) old.remove();
         const numbers = cardNumbers(s, s.draft);
@@ -228,7 +237,7 @@
         if (notes.some(n => locations.has(n.mask_id))) {
             s.education.append(element("h3", "Select explanations for Back Extra"));
         }
-        for (const kind of ["Medical corrections", "Step 1 pearls", "Explanations"]) {
+        for (const kind of ["Corrections", "Study pearls", "Explanations"]) {
             const section = notes.filter(n => n.kind === kind && locations.has(n.mask_id));
             if (section.length) s.education.append(element("h4", kind));
             for (const entry of section) {
@@ -288,8 +297,8 @@
             if (pending.cancelled) throw new Error("Analysis cancelled.");
             if (result.error) throw new Error(result.error);
             const notes = [
-                ...result.corrections.map(c => ({...c, kind:"Medical corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
-                ...result.pearls.map(p => ({...p, kind:"Step 1 pearls", text:"Step 1 pearl: " + p.text})),
+                ...result.corrections.map(c => ({...c, kind:"Corrections", text:"Correction: " + c.correction + " (Slide: " + c.original + ")"})),
+                ...result.pearls.map(p => ({...p, kind:"Study pearls", text:"Study pearl: " + p.text})),
                 ...result.extra.map(e => ({...e, kind:"Explanations"})),
             ].map(note => ({...note, approved:false}));
             s.proposals.push({before:s.draft, notes, historyLength:s.history.length});
@@ -297,6 +306,8 @@
             s.history.push({instruction:pending.instruction, operations:result.changes,
                 noteSuggestions:notes.map(({mask_id, topic, text}) => ({mask_id, topic, text}))});
             s.input.value = "";
+            s.preset.value = "";
+            s.customPrompt = "";
             s.status.textContent = result.changes.length + " proposed edits · "
                 + new Set(s.draft.filter(m => !m.locked).map(m => m.group)).size + " editable card groups";
         } catch (e) { s.status.textContent = e.message; }
@@ -494,7 +505,7 @@
             .smart-occlusion-panel h2 { margin:0; font-size:1.4rem; color:inherit; }
             .smart-occlusion-panel [role=status] { color:#decadf; margin:8px 0 16px; }
             .smart-occlusion-panel h3 { font-size:1rem; color:inherit; margin:16px 0 6px; }
-            .smart-occlusion-panel textarea {
+            .smart-occlusion-panel select, .smart-occlusion-panel textarea {
                 box-sizing:border-box; width:100%; margin:0 0 8px; padding:10px; color:#f8edf8;
                 background:#2b1b31; border:1px solid #906c98; border-radius:7px; font:inherit;
             }
@@ -537,7 +548,17 @@
         s.input.maxLength = 4000;
         s.input.setAttribute("aria-label","Instructions for this image");
         s.input.id = "smart-occlusion-instructions";
-        s.input.value = "Occlude this slide for Step 1.";
+        s.preset = element("select");
+        s.preset.id = "smart-occlusion-preset";
+        s.preset.add(new Option("Custom prompt", ""));
+        for (const [name, prompt] of studyPrompts) s.preset.add(new Option(name, prompt));
+        s.input.value = s.preset.value = studyPrompts[0][1];
+        s.customPrompt = "";
+        s.preset.onchange = () => { s.input.value = s.preset.value || s.customPrompt; };
+        s.input.oninput = () => {
+            s.preset.value = "";
+            s.customPrompt = s.input.value;
+        };
         s.input.placeholder = "For example, keep the structures visible and hide only their labels.";
         s.status = element("p"); s.status.setAttribute("role","status");
         s.education = element("div");
@@ -557,6 +578,8 @@
         s.close.title = "Return to the Anki editor";
         const header = element("header");
         header.append(element("h2", "Smart Occlusion"), s.settings);
+        const presetLabel = element("label", "Study goal");
+        presetLabel.htmlFor = s.preset.id;
         const instructions = element("label", "Instructions for this image");
         instructions.htmlFor = s.input.id;
         const heading = element("h3");
@@ -566,7 +589,7 @@
         requests.append(s.run, s.modify, s.cancel);
         const footer = element("footer");
         footer.append(s.undo, s.apply, s.close);
-        s.dialog.append(style, header, s.status, s.figure, heading, s.input, requests,
+        s.dialog.append(style, header, s.status, s.figure, presetLabel, s.preset, heading, s.input, requests,
             s.education, footer);
         s.dialog.oncancel = event => {
             event.preventDefault();
