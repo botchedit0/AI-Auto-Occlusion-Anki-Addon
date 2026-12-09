@@ -19,7 +19,7 @@ from aqt.utils import askUser, showWarning
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
-from .smart_analysis import words_from_tsv
+from .smart_analysis import analyze_visual_cloze, words_from_tsv
 from .smart_edits import apply_edits
 from .smart_inference import infer
 from .smart_provider import AnalysisRequest
@@ -133,6 +133,7 @@ class Page:
     approved: set = field(default_factory=set)
     excluded: set = field(default_factory=set)
     saved: bool = False
+    answer_only: bool = False
 
 
 def ocr_page(page, config):
@@ -182,7 +183,9 @@ def native_fields(page, config):
         positions = ":".join(f"{key}={value:.6f}" for key, value in
                              zip(("left", "top", "width", "height"), mask["box"]))
         fill = f":fill=hsl({round(((card - 1) * 137.508 + 42) % 360)},85%,66%)" if config.get("smart_group_colors", True) else ""
-        clozes.append("{{c%d::image-occlusion:rect:%s:oi=1%s}}" % (card, positions, fill))
+        # In AI mode, other answer groups stay visible as part of the cue.
+        hide_other_groups = "" if page.answer_only else ":oi=1"
+        clozes.append(f"{{{{c{card}::image-occlusion:rect:{positions}{hide_other_groups}{fill}}}}}")
         locations[mask["id"]] = (card, counts.get(card, 0))
         counts[card] = counts.get(card, 0) + 1
     extras = []
@@ -558,8 +561,9 @@ class Workspace(QDialog):
                 if stop.is_set():
                     break
                 request = ocr_page(page, config)
-                if not page.masks:
+                if not ai and not page.masks:
                     page.masks = ocr_masks(page, request, config)
+                    page.answer_only = False
                 requests.append((page, request))
             return requests
 
@@ -569,17 +573,20 @@ class Workspace(QDialog):
             for page, request in requests:
                 if stop.is_set():
                     return
-                result = analyze(page, request, config, store, stop,
-                          instruction + f"\nWork on {page.title}. Use layout, headings, whitespace, and OCR "
-                          "to keep distinct sections separate. Remove incidental masks, then group or add "
-                          "masks by recall target. Other page headings are background only.\n" + outline, page.masks)
+                result = analyze_visual_cloze(page.title, request, config, store, stop, instruction, outline)
                 if stop.is_set():
                     return
                 page.masks = result["masks"]
+                page.answer_only = True
                 page.corrections, page.pearls = result["corrections"], result["pearls"]
-                page.excluded.intersection_update(mask["id"] for mask in page.masks)
+                page.excluded.clear()
                 page.approved = {i for i, note in enumerate(page.corrections + page.pearls)
                                  if config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
+
+        def after_ai(_):
+            empty = sum(not page.masks for page in pages)
+            self.status.setText(f"Prepared answer masks on {len(pages) - empty} of {len(pages)} pages. "
+                                "Pages without a useful cue and answer have no masks.")
 
         def after_ocr(requests):
             self.refresh()
@@ -588,10 +595,12 @@ class Workspace(QDialog):
             provider = config.get("smart_provider", "chatgpt")
             provider_message = ("Send the selected images, OCR text and study instructions to ChatGPT? "
                                 "OpenAI may use credits if enabled in ChatGPT Settings → Usage."
-                                if provider == "chatgpt" else "Refine the OCR masks with your local Ollama model?")
-            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}",
+                                if provider == "chatgpt" else "Build answer-only masks with your local Ollama model?")
+            replace = " This replaces the existing draft masks on each analyzed page." if any(
+                page.masks for page, _ in requests) else ""
+            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}",
                        parent=self, defaultno=True):
-                self.work(lambda stop: run_ai(stop, requests), lambda _: self.refresh(), "Refining masks with AI…")
+                self.work(lambda stop: run_ai(stop, requests), after_ai, "Building visual clozes with AI…")
 
         self.work(run_ocr, after_ocr, "Running local OCR…")
 
@@ -651,10 +660,9 @@ class Workspace(QDialog):
                 control.setEnabled(True)
             try:
                 result = future.result()
+                self.status.setText("Work cancelled." if stop.is_set() else "Review the pages and save the ones you want.")
                 if not stop.is_set():
                     finish(result)
-                if not self.stop:
-                    self.status.setText("Work cancelled." if stop.is_set() else "Review the pages and save the ones you want.")
             except Exception as error:
                 self.status.setText("Work cancelled." if stop.is_set() else str(error))
             self.refresh()

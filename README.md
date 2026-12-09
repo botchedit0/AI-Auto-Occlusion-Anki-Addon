@@ -175,8 +175,10 @@ study preferences, colors, and Back Extra settings.
 
 - **User input** lets you draw rectangles by dragging on the preview.
 - **Tesseract occlusion** prepares masks from local OCR.
-- **AI image occlusion** prepares local OCR masks, then asks before sending the
-  selected images and OCR context to your configured provider for refinement.
+- **AI image occlusion** reads the pages with local OCR, then asks before sending
+  the selected images and OCR context to your provider. It builds answer-only
+  masks while leaving the cues visible. Pages without a useful cue and answer
+  stay empty.
 
 Use **Add material** to open a PDF or image or paste from the clipboard. You can
 also drop a PDF into the workspace. PDF rendering uses Qt PDF when

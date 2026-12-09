@@ -54,6 +54,34 @@ def analyze_image(payload, config, store=None, cancelled=None):
     return dict(result, width=width, height=height)
 
 
+# The workspace builds a new cloze draft from OCR coordinates. Starting with
+# no masks prevents OCR regions from surviving an empty edit response.
+VISUAL_CLOZE = """Build a new visual cloze draft using ADD_MASK operations.
+First identify a visible cue and its answer. Cover only the smallest answer
+span that makes the recall question useful. Preserve question stems, lead-ins,
+headings, labels that serve as cues, arrows, and surrounding context.
+For 'Main energy carrier: ATP', mask only ATP. For 'Capital of France? Paris',
+mask only Paris. In a diagram, mask the answer label but keep the pointer and
+structure visible. For a table, preserve the headers and enough of the row to
+identify what the answer cell tests. Use answer-only word IDs when OCR found
+the answer. Avoid selecting a whole OCR line that contains both cue and answer.
+Group repeated copies that would give away the same answer, but test unrelated
+answers separately. Use the layout, whitespace, and headers to distinguish
+sections. Skip material with no clear cue-answer pair. Return no masks if
+nothing on this page makes a useful visual cloze."""
+
+
+def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline):
+    instruction = (
+        f"{VISUAL_CLOZE}\nPage: {title}\nStudy goal: {goal}\n"
+        f"Other PDF headings are background only:\n{outline}"
+    )
+    payload = dict(masks=[], history=[], instruction=instruction)
+    raw = infer(config.get("smart_provider", "chatgpt"), store, config.get("smart_account"),
+                config.get("smart_model"), request, payload, cancelled)
+    return apply_edits(raw, [], request)
+
+
 def words_from_tsv(data, width, height):
     words = []
     for i, text in enumerate(data["text"]):
