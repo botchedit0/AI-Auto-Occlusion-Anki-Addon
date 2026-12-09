@@ -5,6 +5,7 @@ from aqt import mw
 from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton
 from aqt.utils import showInfo, showWarning
 
+from .smart_analysis import DEFAULT_MCQ_MASKS, MCQ_REGIONS
 from .smart_inference import models
 from .smart_session import Store, sign_in, sign_out
 
@@ -52,6 +53,14 @@ def show_settings(editor, cancel_account):
     pearls.setChecked(config.get("smart_auto_pearls", False))
     form.addRow("Back Extra", corrections)
     form.addRow(pearls)
+    mcq_masks = QComboBox(dialog)
+    for mask in range(DEFAULT_MCQ_MASKS, -1, -1):
+        hidden = [name for index, name in enumerate(MCQ_REGIONS) if mask & (1 << index)]
+        mcq_masks.addItem("Hide " + " + ".join(hidden) if hidden else "Show all answer regions", mask)
+    mcq_masks.setToolTip("The vignette and question always stay visible. Regions not listed stay visible.")
+    selected = mcq_masks.findData(config.get("smart_mcq_masks", DEFAULT_MCQ_MASKS))
+    mcq_masks.setCurrentIndex(max(0, selected))
+    form.addRow("Multiple Choice AI settings", mcq_masks)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)
@@ -153,9 +162,11 @@ def show_settings(editor, cancel_account):
         text = instructions.toPlainText()
         preferences = dict(smart_group_colors=colors.currentData(),
                            smart_auto_corrections=corrections.isChecked(),
-                           smart_auto_pearls=pearls.isChecked())
+                           smart_auto_pearls=pearls.isChecked(),
+                           smart_mcq_masks=mcq_masks.currentData())
+        defaults = dict(smart_group_colors=True, smart_mcq_masks=DEFAULT_MCQ_MASKS)
         if (not model.currentData()
-                and any(value != config.get(key, key == "smart_group_colors") for key, value in preferences.items())
+                and any(value != config.get(key, defaults.get(key, False)) for key, value in preferences.items())
                 and provider.currentData() == config.get("smart_provider", "chatgpt")
                 and (accounts.currentData() or "") == (config.get("smart_account") or "")
                 and text == config.get("smart_instructions", "")):

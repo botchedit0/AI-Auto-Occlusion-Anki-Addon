@@ -27,3 +27,20 @@ class VisualClozeTest(unittest.TestCase):
         with patch.object(analysis, "infer", return_value=json.dumps(reply)):
             result = analysis.analyze_visual_cloze("Page 1", request, {}, None, None, "Step 1", "")
         self.assertEqual(result["masks"], [])
+
+
+    def test_multiple_choice_visibility_combinations(self):
+        for mask in range(8):
+            with self.subTest(mask=mask):
+                instruction = analysis.multiple_choice_instruction(mask)
+                covered = instruction.split("Cover when present: ")[1].splitlines()[0]
+                for index, name in enumerate(analysis.MCQ_REGIONS):
+                    self.assertEqual(name in covered, bool(mask & (1 << index)))
+                self.assertIn("keep the entire vignette", instruction)
+
+    def test_mcq_explanations_keep_only_question_linked_entries(self):
+        result = {
+            "masks": [{"id": "choices", "group": "mcq-1"}, {"id": "term", "group": "term"}],
+            "extra": [{"mask_id": "choices", "text": "AI-inferred: B"}, {"mask_id": "term", "text": "Other"}],
+        }
+        self.assertEqual(analysis.multiple_choice_extras(result), [result["extra"][0]])

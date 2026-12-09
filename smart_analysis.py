@@ -71,9 +71,42 @@ sections. Skip material with no clear cue-answer pair. Return no masks if
 nothing on this page makes a useful visual cloze."""
 
 
+DEFAULT_MCQ_MASKS = 7
+MCQ_REGIONS = ("choices", "printed answer", "explanation")
+
+
+def multiple_choice_instruction(mask):
+    hidden = [name for index, name in enumerate(MCQ_REGIONS) if mask & (1 << index)]
+    visible = [name for name in MCQ_REGIONS if name not in hidden]
+    return f"""For multiple-choice questions, these settings override the general visual cloze rules.
+Always keep the entire vignette and question stem visible.
+Cover when present: {", ".join(hidden) or "nothing"}.
+Keep visible: {", ".join(visible) or "no answer regions"}.
+If choices are covered, use ONE tight rectangle around the complete choice list, including letters.
+Use a normalized rectangle if choices span lines. If choices appear in separate columns and one
+box would hide the stem or unrelated text, use a box per column in the same group.
+Treat the standalone answer key and explanation as separate regions. If an answer is highlighted
+within the choice list and choices should stay visible, keep their text readable. Never mask the
+stem to cover an answer area. Group the requested regions for each question into one card, using
+a unique group ID starting with mcq-. If no requested area exists, create no card for that question.
+For every MCQ card, use UPDATE_BACK_EXTRA linked to one of its masks. Include the correct option
+and concise reasoning from the vignette. If the source gives no answer, identify yours as
+AI-inferred. If there is insufficient evidence, state the uncertainty instead of guessing.
+Never mask the option text when the choices are set to remain visible."""
+
+
+def multiple_choice_extras(result):
+    """Select answer explanations linked to the question's own mask group."""
+    groups = {mask["id"]: mask["group"] for mask in result["masks"]}
+    return [note for note in result["extra"] if groups.get(note["mask_id"], "").startswith("mcq-")]
+
+
 def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline):
+    mask = config.get("smart_mcq_masks", DEFAULT_MCQ_MASKS)
+    if type(mask) is not int or not 0 <= mask <= DEFAULT_MCQ_MASKS:
+        mask = DEFAULT_MCQ_MASKS
     instruction = (
-        f"{VISUAL_CLOZE}\nPage: {title}\nStudy goal: {goal}\n"
+        f"{VISUAL_CLOZE}\n{multiple_choice_instruction(mask)}\nPage: {title}\nStudy goal: {goal}\n"
         f"Other PDF headings are background only:\n{outline}"
     )
     payload = dict(masks=[], history=[], instruction=instruction)

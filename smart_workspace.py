@@ -19,7 +19,7 @@ from aqt.utils import askUser, showWarning
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
-from .smart_analysis import analyze_visual_cloze, words_from_tsv
+from .smart_analysis import analyze_visual_cloze, multiple_choice_extras, words_from_tsv
 from .smart_edits import apply_edits
 from .smart_inference import infer
 from .smart_provider import AnalysisRequest
@@ -130,6 +130,7 @@ class Page:
     masks: list = field(default_factory=list)
     corrections: list = field(default_factory=list)
     pearls: list = field(default_factory=list)
+    answers: list = field(default_factory=list)
     approved: set = field(default_factory=set)
     excluded: set = field(default_factory=set)
     saved: bool = False
@@ -189,12 +190,26 @@ def native_fields(page, config):
         locations[mask["id"]] = (card, counts.get(card, 0))
         counts[card] = counts.get(card, 0) + 1
     extras = []
-    for index, note in enumerate(page.corrections + page.pearls):
-        if index in page.approved and note["mask_id"] in locations:
-            card, member = locations[note["mask_id"]]
-            text = ("Correction: " + note["correction"] + " (Slide: " + note["original"] + ")"
-                    if "correction" in note else "Study pearl: " + note["text"])
-            extras.append(dict(card=card, index=member, topic=note["topic"], text=text))
+    answer_start = len(page.corrections) + len(page.pearls)
+    group_by_mask = {mask["id"]: mask["group"] for mask in page.masks}
+    for index, note in enumerate(page.corrections + page.pearls + page.answers):
+        if index not in page.approved:
+            continue
+        target = locations.get(note["mask_id"])
+        if target is None and index >= answer_start:
+            card = groups.get(group_by_mask.get(note["mask_id"]))
+            if card in counts:
+                target = (card, 0)
+        if target is None:
+            continue
+        card, member = target
+        if "correction" in note:
+            text = "Correction: " + note["correction"] + " (Slide: " + note["original"] + ")"
+        elif index < answer_start:
+            text = "Study pearl: " + note["text"]
+        else:
+            text = note["text"]
+        extras.append(dict(card=card, index=member, topic=note["topic"], text=text))
     return "<br>".join(clozes), update_extras("", extras, [])
 
 
@@ -513,7 +528,7 @@ class Workspace(QDialog):
             counts[card] = counts.get(card, 0) + 1
             self.add_choice(f"Card {card} · Box {counts[card]}", ("mask", mask["id"]),
                             mask["id"] not in page.excluded, page.saved)
-        for index, note in enumerate(page.corrections + page.pearls):
+        for index, note in enumerate(page.corrections + page.pearls + page.answers):
             text = note.get("correction") or note["text"]
             self.add_choice(note["topic"] + " · " + text, ("extra", index), index in page.approved, page.saved)
 
@@ -579,9 +594,11 @@ class Workspace(QDialog):
                 page.masks = result["masks"]
                 page.answer_only = True
                 page.corrections, page.pearls = result["corrections"], result["pearls"]
+                page.answers = multiple_choice_extras(result)
                 page.excluded.clear()
-                page.approved = {i for i, note in enumerate(page.corrections + page.pearls)
-                                 if config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
+                page.approved = {i for i, note in enumerate(page.corrections + page.pearls + page.answers)
+                                 if i >= len(page.corrections) + len(page.pearls)
+                                 or config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
 
         def after_ai(_):
             empty = sum(not page.masks for page in pages)
