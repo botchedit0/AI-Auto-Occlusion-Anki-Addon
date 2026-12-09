@@ -26,6 +26,21 @@ def handle_smart_message(message, editor):
         return False
     web = editor.web
     key = id(web)
+    if message in ("smartOcclusionPanelOpen", "smartOcclusionPanelClosed"):
+        window = web.window()
+        if message == "smartOcclusionPanelOpen":
+            screen = window.screen()
+            if screen and not window.isMaximized() and not window.isFullScreen():
+                area = screen.availableGeometry()
+                # The dialog covers 92% of webview width and 90% of its height.
+                if web.width() * web.height() * 0.92 * 0.90 < area.width() * area.height() / 2:
+                    editor._smart_occlusion_enlarged = True
+                    window.showMaximized()
+        elif getattr(editor, "_smart_occlusion_enlarged", False):
+            editor._smart_occlusion_enlarged = False
+            if window.isMaximized() and not window.isFullScreen():
+                window.showNormal()
+        return True
     if message == "smartOcclusionSettings":
         def cancel_account(client):
             for _, event, account in list(_pending.values()):

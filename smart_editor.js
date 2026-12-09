@@ -440,6 +440,18 @@
         finally { s.applying = false; render(s); }
     }
 
+    function showPanel(s) {
+        s.dialog.showModal();
+        pycmd("smartOcclusionPanelOpen");
+    }
+
+    function dismissPanel(s) {
+        if (s.dialog.open) {
+            s.dialog.close();
+            pycmd("smartOcclusionPanelClosed");
+        }
+    }
+
     async function openPanel() {
         const image = currentImage();
         if (!image?.complete || !image.naturalWidth || !globalThis.maskEditor) {
@@ -453,23 +465,37 @@
                     current.applied = null; current.proposals = [];
                 }
                 await connection(current);
-                render(current); current.dialog.showModal();
+                render(current); showPanel(current);
             }
             return;
         }
-        if (current) { cancel(current); current.dialog.remove(); }
+        if (current) resetImage();
         const s = {image, src:image.src, canvas:globalThis.canvas, editor:globalThis.maskEditor,
             noteId:globalThis.getNoteId?.(), history:[], proposals:[]};
         current = s;
         s.dialog = element("dialog");
         s.dialog.setAttribute("aria-label", "Smart Occlusion");
-        s.dialog.style.cssText = "width:min(720px,86vw);max-height:85vh;overflow:auto;background:Canvas;color:CanvasText";
+        s.dialog.style.cssText = "box-sizing:border-box;width:92vw;height:90vh;max-width:96vw;max-height:96vh;"
+            + "overflow:auto;overscroll-behavior:contain;background:Canvas;color:CanvasText";
+        // Anki's toolbar uses window-level wheel events to pan or zoom the canvas.
+        s.dialog.addEventListener("wheel", event => {
+            event.stopPropagation();
+            if (!event.deltaY || event.ctrlKey || event.shiftKey) return;
+            const input = event.target.closest?.("textarea");
+            const canScrollInput = input && (event.deltaY < 0 ? input.scrollTop > 0
+                : input.scrollTop + input.clientHeight < input.scrollHeight - 1);
+            const target = canScrollInput ? input : s.dialog;
+            const unit = event.deltaMode === 1 ? parseFloat(getComputedStyle(target).fontSize)
+                : event.deltaMode === 2 ? target.clientHeight : 1;
+            event.preventDefault();
+            target.scrollTop += event.deltaY * unit;
+        }, {passive:false});
         s.baseline = snapshot(s);
         s.draft = s.baseline.masks;
         s.figure = element("div");
         s.figure.style.cssText = "position:relative;width:fit-content;max-width:100%;margin:auto";
         const img = element("img"); img.src = s.src; img.alt = "Proposed occlusions";
-        img.style.cssText = "max-width:100%;max-height:43vh;display:block";
+        img.style.cssText = "max-width:100%;max-height:60vh;display:block";
         s.figure.append(img);
         s.input = element("textarea");
         s.input.maxLength = 4000;
@@ -488,14 +514,17 @@
         s.cancel = button("Cancel request", () => cancel(s));
         s.apply = button("Apply Changes", () => commit(s, apply));
         s.undo = button("Undo AI Changes", () => commit(s, undo));
-        s.close = button("Close", () => s.dialog.close());
+        s.close = button("Close", () => dismissPanel(s));
         s.dialog.append(s.settings, s.status, s.figure, s.input, s.run, s.modify, s.cancel,
             element("h4","Save approved explanations to Back Extra"), s.education, s.undo, s.apply, s.close);
-        s.dialog.oncancel = event => { if (s.applying) event.preventDefault(); };
+        s.dialog.oncancel = event => {
+            event.preventDefault();
+            if (!s.applying) dismissPanel(s);
+        };
         s.dialog.onclose = () => { if (s.pending) cancel(s); };
         document.body.append(s.dialog);
         await connection(s);
-        if (isCurrent(s)) { render(s); s.dialog.showModal(); }
+        if (isCurrent(s)) { render(s); showPanel(s); }
     }
 
     function addButtons(container) {
@@ -508,6 +537,7 @@
     function resetImage() {
         if (current) {
             cancel(current);
+            dismissPanel(current);
             current.dialog.remove();
             current = null;
         }

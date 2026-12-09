@@ -66,6 +66,7 @@ class TestEditor(unittest.TestCase):
                 window.getNoteInfo=()=>({fields:["previous"],id:"16",mid:"1"});
                 window.extra="previous"; window.setFields=(names,values)=>{window.extra=values[0]};
                 window.pycmd = async (cmd,cb) => {
+                    if(cmd.startsWith("smartOcclusionPanel")) return;
                     if(cmd==="smartOcclusionInfo") return cb({model:"test fixture",provider:"test",saved:true,modern:true,reserved:[3]});
                     if(cmd.startsWith("smartOcclusionExtra:")){
                         const payload=JSON.parse(cmd.slice(cmd.indexOf(":")+1));
@@ -79,6 +80,26 @@ class TestEditor(unittest.TestCase):
             page.add_script_tag(path=str(Path(__file__).resolve().parents[1]/"smart_editor.js"))
             page.evaluate("SmartOcclusion.addButtons(document.getElementById('toolbar'))")
             page.get_by_role("button",name="Smart Occlusion",exact=True).click()
+            # Reproduce Anki's window-level canvas pan handler and a long results list.
+            page.evaluate("""() => {
+                window.canvasWheels = 0;
+                window.addEventListener("wheel", event => {
+                    canvasWheels++; event.preventDefault();
+                }, {passive:false});
+                const spacer = document.createElement("div");
+                spacer.id = "scroll-fixture";
+                spacer.style.height = "150vh";
+                document.querySelector("dialog").append(spacer);
+            }""")
+            self.assertTrue(page.evaluate("""() => {
+                const r = document.querySelector("dialog").getBoundingClientRect();
+                return r.width * r.height >= innerWidth * innerHeight / 2;
+            }"""))
+            page.locator("dialog img").hover()
+            page.mouse.wheel(0, 300)
+            page.wait_for_function("document.querySelector('dialog').scrollTop > 0")
+            self.assertEqual(page.evaluate("canvasWheels"), 0)
+            page.evaluate("document.getElementById('scroll-fixture').remove()")
             page.get_by_role("button",name="Analyze Image").click()
             page.get_by_text("1 proposed edits",exact=False).wait_for()
             page.get_by_role("textbox").fill("Move the answer")
