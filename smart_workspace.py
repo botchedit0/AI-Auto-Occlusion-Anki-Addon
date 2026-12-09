@@ -62,7 +62,7 @@ def pdf_pages(path):
             images = [QImage(str(file)) for file in sorted(Path(folder).glob("page-*.png"),
                       key=lambda file: int(file.stem.split("-")[-1]))]
     else:
-        document = QPdfDocument()
+        document = QPdfDocument(None)
         if document.load(path) != QPdfDocument.Error.None_:
             raise ValueError("Could not open this PDF. Check whether it is damaged or password protected.")
         images = [document.render(index, document.pagePointSize(index).toSize().scaled(
