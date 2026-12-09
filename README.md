@@ -178,14 +178,16 @@ study preferences, colors, and Back Extra settings.
 - **AI image occlusion** prepares local OCR masks, then asks before sending the
   selected images and OCR context to your configured provider for refinement.
 
-Open or drop a PDF, or open or paste an image. PDF rendering uses Qt PDF when
+Use **Add material** to open a PDF or image or paste from the clipboard. You can
+also drop a PDF into the workspace. PDF rendering uses Qt PDF when
 available and falls back to an existing `pdftoppm` on PATH. Choose **Slide by
 slide** to prepare the current page or **Full PDF** to OCR and prepare all
-checked pages. Full PDF refinement processes pages individually with a brief
-OCR outline for context. Use **Split page with AI** on a handout page to
+checked pages. The **Study goal** dropdown fills in editable instructions. Full
+PDF refinement processes pages individually with a brief OCR outline for
+context. Use **Page actions → Split current page with AI** on a handout page to
 replace it with independently editable slide previews.
 
-Scroll the thumbnail strip horizontally to select a page. Uncheck pages to
+Scroll the thumbnail strip horizontally or use **Go to page**. Uncheck pages to
 exclude them and uncheck masks or explanations in the page checklist to omit
 them. **Save selected pages** creates one note per checked page with included
 masks in Anki’s current deck. Card group numbering starts separately for each

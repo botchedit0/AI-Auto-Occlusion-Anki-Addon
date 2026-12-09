@@ -12,8 +12,8 @@ from aqt import gui_hooks, mw
 from aqt.qt import (
     QAction, QApplication, QBuffer, QButtonGroup, QColor, QComboBox, QDialog,
     QFileDialog, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QPainter, QPen, QPixmap,
-    QPushButton, QRectF, QScrollArea, QSize, Qt, QVBoxLayout,
+    QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
+    QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showWarning
 
@@ -27,6 +27,55 @@ from .smart_session import Cancellation, Store
 from .smart_settings import settings, show_settings
 
 NOTE_TYPE = "Smart Image Occlusion"
+
+
+WORKSPACE_STYLE = """
+QDialog { background: #1b1120; }
+QLabel, QCheckBox { color: #f8edf8; }
+QLabel[role="title"] { font-size: 23px; font-weight: 700; }
+QLabel[role="secondary"] { color: #decadf; }
+QLabel[role="section"] { font-weight: 700; }
+QLineEdit, QPlainTextEdit, QComboBox, QListWidget, QScrollArea, QMenu {
+    background: #26182c; color: #f8edf8; border: 1px solid #614466;
+    border-radius: 7px;
+}
+QLineEdit, QComboBox { padding: 6px 9px; min-height: 22px; }
+QComboBox QAbstractItemView {
+    background: #26182c; color: #f8edf8; selection-background-color: #5c3d67;
+    selection-color: #fff1fa;
+}
+QMenu::item { padding: 7px 22px; }
+QMenu::item:selected, QListWidget::item:selected { background: #5c3d67; color: #fff1fa; }
+QMenu::item:disabled { color: #a58ca8; }
+QListWidget::item { padding: 4px; border-radius: 4px; }
+QPushButton {
+    background: #402c47; color: #f8edf8; border: 1px solid #87678e;
+    border-radius: 7px; padding: 7px 12px; font-weight: 600;
+}
+QPushButton:hover { background: #5c3d67; }
+QPushButton:checked { background: #5c3d67; border-color: #d6afff; }
+QPushButton[role="primary"] { background: #d6afff; color: #2e153f; }
+QPushButton[role="primary"]:hover { background: #e4caff; }
+QPushButton[role="cancel"] { background: #ffaecb; color: #381325; }
+QPushButton[role="cancel"]:hover { background: #ffd0e0; }
+QPushButton[role="finish"] { background: #a1e5b9; color: #12371f; }
+QPushButton[role="finish"]:hover { background: #c3f4d3; }
+QPushButton:disabled, QPushButton[role]:disabled {
+    background: #302137; color: #a58ca8; border-color: #49344f;
+}
+QLineEdit:focus, QComboBox:focus, QPushButton:focus, QListWidget:focus {
+    border-color: #e4caff;
+}
+QSplitter::handle { background: #614466; width: 3px; }
+"""
+
+STUDY_GOALS = (
+    ("USMLE Step 1", "I am studying for USMLE Step 1. Test mechanisms, pathway steps, and distinguishing findings. Keep clues visible and suggest a brief pearl for each relevant card."),
+    ("USMLE Step 2 CK", "I am studying for USMLE Step 2 CK. Keep the clinical clues visible and test one diagnosis, next best test, or management decision per card."),
+    ("Course exam", "I am studying for a course exam. Use the slide’s terminology and mask key concepts, definitions, and steps while leaving enough context to recall each answer."),
+    ("Learn a new topic", "I am learning this topic for the first time. Test one essential idea per card and give short plain-language explanations."),
+    ("Diagram labels", "I am learning this diagram. Hide structure labels while keeping the pointers and landmarks visible. Group repeated labels for one structure."),
+)
 
 
 def note_type(col):
@@ -176,70 +225,184 @@ class Workspace(QDialog):
         self.setWindowTitle("Smart Image Occlusion")
         self.resize(1100, 740)
         self.setAcceptDrops(True)
+        self.setStyleSheet(WORKSPACE_STYLE)
         layout = QVBoxLayout(self)
-        toolbar = QHBoxLayout()
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
         self.controls = []
-        for text, action in (("Settings", self.open_settings), ("Open PDF", self.load_pdf),
-                             ("Open image", self.load_image), ("Paste image", self.paste_image)):
-            toolbar.addWidget(self.control(text, action))
+
+        header = QHBoxLayout()
+        header.addWidget(self.label("Smart Image Occlusion", "title"), 1)
+        source = self.control("Add material", None)
+        source_menu = QMenu(source)
+        for text, action in (("Open PDF…", self.load_pdf), ("Open image…", self.load_image),
+                             ("Paste image", self.paste_image)):
+            source_menu.addAction(text, action)
+        source.setMenu(source_menu)
+        header.addWidget(source)
+        header.addWidget(self.control("Settings", self.open_settings))
+        layout.addLayout(header)
+
         self.mode = QButtonGroup(self)
         modes = QHBoxLayout()
         for index, text in enumerate(("User input", "Tesseract occlusion", "AI image occlusion")):
-            button = QPushButton(text)
+            button = self.control(text, None)
             button.setCheckable(True)
             self.mode.addButton(button, index)
             modes.addWidget(button)
-            self.controls.append(button)
         self.mode.button(2).setChecked(True)
+        modes.addStretch()
         self.scope = QComboBox()
         self.scope.addItems(["Slide by slide", "Full PDF"])
-        toolbar.addWidget(self.scope)
-        self.controls.append(self.scope)
-        layout.addLayout(toolbar)
+        self.scope.setToolTip("Prepare the current page or every checked page.")
+        modes.addWidget(self.labeled("Analysis scope", self.scope))
         layout.addLayout(modes)
+
+        prompt_row = QHBoxLayout()
+        self.study_goal = QComboBox()
+        self.study_goal.addItem("Custom prompt", "")
+        for title, prompt in STUDY_GOALS:
+            self.study_goal.addItem(title, prompt)
         self.prompt = QLineEdit(settings().get("smart_last_prompt") or
                                 "Use my study preferences to make focused active-recall cards.")
+        self.custom_prompt = self.prompt.text()
         self.prompt.setPlaceholderText("Study goal or instructions")
         self.prompt.setMaxLength(3000)
-        layout.addWidget(self.prompt)
-        self.controls.append(self.prompt)
+        self.study_goal.currentIndexChanged.connect(self.select_study_goal)
+        self.prompt.textEdited.connect(self.edit_study_goal)
+        prompt_row.addWidget(self.labeled("Study goal", self.study_goal))
+        prompt_row.addWidget(self.labeled("Instructions", self.prompt), 1)
+        layout.addLayout(prompt_row)
+
+        navigation = QHBoxLayout()
+        self.page_jump = QComboBox()
+        self.page_jump.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.page_jump.setMinimumContentsLength(15)
+        self.page_jump.currentIndexChanged.connect(lambda row: self.thumbnails.setCurrentRow(row))
+        navigation.addWidget(self.labeled("Go to page", self.page_jump))
+        self.page_count = self.label("", "secondary")
+        navigation.addWidget(self.page_count, 1)
+        page_actions = self.control("Page actions", None)
+        page_menu = QMenu(page_actions)
+        page_menu.addAction("Include all unsaved pages", lambda: self.check_pages(True))
+        page_menu.addAction("Exclude all pages", lambda: self.check_pages(False))
+        page_menu.addSeparator()
+        page_menu.addAction("Split current page with AI…", self.split_page)
+        page_actions.setMenu(page_menu)
+        navigation.addWidget(page_actions)
+        layout.addLayout(navigation)
+
         self.thumbnails = QListWidget()
+        self.thumbnails.setAccessibleName("Pages to include")
         self.thumbnails.setFlow(QListView.Flow.LeftToRight)
         self.thumbnails.setWrapping(False)
         self.thumbnails.setIconSize(QSize(112, 74))
         self.thumbnails.setMaximumHeight(115)
-        self.thumbnails.currentRowChanged.connect(self.refresh)
+        self.thumbnails.currentRowChanged.connect(self.page_changed)
+        self.thumbnails.itemChanged.connect(self.update_page_count)
         layout.addWidget(self.thumbnails)
-        content = QHBoxLayout()
+        content = QSplitter(Qt.Orientation.Horizontal)
         self.preview = PagePreview(self)
         scroll = QScrollArea()
+        scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scroll.setWidget(self.preview)
-        content.addWidget(scroll, 3)
+        content.addWidget(scroll)
+        sidebar = QVBoxLayout()
+        sidebar.setContentsMargins(8, 0, 0, 0)
+        sidebar.addWidget(self.label("Masks and Back Extra", "section"))
         self.checklist = QListWidget()
+        self.checklist.setAccessibleName("Masks and Back Extra")
+        self.checklist.setWordWrap(True)
         self.checklist.itemChanged.connect(self.selection_changed)
-        content.addWidget(self.checklist, 2)
-        layout.addLayout(content, 1)
-        actions = QHBoxLayout()
-        for text, action in (("Prepare masks", self.prepare), ("Split page with AI", self.split_page),
-                             ("Save selected pages", self.save_pages)):
-            actions.addWidget(self.control(text, action))
-        cancel = QPushButton("Cancel work")
-        cancel.clicked.connect(self.cancel_work)
-        actions.addWidget(cancel)
-        layout.addLayout(actions)
-        self.status = QLabel("Open a PDF or image, or paste a screenshot.")
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.status)
+        sidebar.addWidget(self.checklist)
+        review = QWidget()
+        review.setLayout(sidebar)
+        content.addWidget(review)
+        content.setSizes([690, 340])
+        layout.addWidget(content, 1)
 
-    def control(self, text, action):
+        actions = QHBoxLayout()
+        self.cancel_button = QPushButton("Cancel work")
+        self.cancel_button.setProperty("role", "cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_work)
+        actions.addWidget(self.cancel_button)
+        actions.addStretch()
+        self.prepare_button = self.control("Prepare masks", self.prepare)
+        self.save_button = self.control("Save selected pages", self.save_pages, "primary")
+        actions.addWidget(self.prepare_button)
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.control("Ready/Finish", self.accept, "finish"))
+        layout.addLayout(actions)
+        self.status = self.label("Open or drop a PDF, or paste an image.", "secondary")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.mode.idClicked.connect(self.update_actions)
+        self.update_page_count()
+
+    def label(self, text, role=""):
+        label = QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setProperty("role", role)
+        return label
+
+    def labeled(self, text, widget):
+        label = self.label(text)
+        label.setBuddy(widget)
+        self.controls.append(widget)
+        container = QWidget()
+        row = QHBoxLayout(container)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(label)
+        row.addWidget(widget, 1)
+        return container
+
+    def control(self, text, action, role=""):
         button = QPushButton(text)
-        button.clicked.connect(action)
+        button.setProperty("role", role)
+        if action:
+            button.clicked.connect(action)
         self.controls.append(button)
         return button
 
+    def select_study_goal(self):
+        self.prompt.setText(self.study_goal.currentData() or self.custom_prompt)
+
+    def edit_study_goal(self, text):
+        self.custom_prompt = text
+        self.study_goal.setCurrentIndex(0)
+
+    def page_changed(self, row):
+        self.page_jump.blockSignals(True)
+        self.page_jump.setCurrentIndex(row)
+        self.page_jump.blockSignals(False)
+        item = self.thumbnails.currentItem()
+        if item:
+            self.thumbnails.scrollToItem(item)
+        self.refresh()
+        self.update_actions()
+
+    def check_pages(self, included):
+        for row, page in enumerate(self.pages):
+            if not page.saved:
+                self.thumbnails.item(row).setCheckState(
+                    Qt.CheckState.Checked if included else Qt.CheckState.Unchecked)
+
+    def update_page_count(self, *_):
+        count = len(self.selected_pages())
+        self.page_count.setText(f"{count} of {len(self.pages)} pages selected" if self.pages else "No pages loaded")
+        self.update_actions()
+
+    def update_actions(self, *_):
+        self.prepare_button.setText(("Draw masks", "Run OCR", "Analyze with AI")[self.mode.checkedId()])
+        self.prepare_button.setEnabled(self.current() is not None and not self.stop)
+        self.save_button.setEnabled(not self.stop and any(
+            mask["id"] not in page.excluded for page in self.selected_pages() for mask in page.masks))
+        self.page_jump.setEnabled(bool(self.pages) and not self.stop)
+
     def open_settings(self):
-        show_settings(self.editor or self, lambda _: None)
+        show_settings(self, lambda _: None)
+        self.refresh()
 
     @property
     def widget(self):
@@ -250,13 +413,20 @@ class Workspace(QDialog):
         return self.pages[row] if 0 <= row < len(self.pages) else None
 
     def populate(self, pages, row=0):
-        self.pages = pages
+        self.thumbnails.blockSignals(True)
+        self.page_jump.blockSignals(True)
         self.thumbnails.clear()
+        self.page_jump.clear()
+        self.pages = pages
         for page in pages:
             item = QListWidgetItem(QIcon(QPixmap.fromImage(page.image)), page.title)
             item.setCheckState(Qt.CheckState.Unchecked if page.saved else Qt.CheckState.Checked)
             self.thumbnails.addItem(item)
+            self.page_jump.addItem(page.title)
+        self.thumbnails.blockSignals(False)
+        self.page_jump.blockSignals(False)
         self.thumbnails.setCurrentRow(row)
+        self.update_page_count()
 
     def dragEnterEvent(self, event):
         if any(url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
@@ -303,6 +473,7 @@ class Workspace(QDialog):
         key = f"manual-{self.mask_serial}"
         page.masks.append(dict(id=key, group=key, locked=False, box=box))
         self.refresh()
+        self.update_actions()
 
     def draw_preview(self, page):
         pixmap = QPixmap.fromImage(page.image).scaled(
@@ -361,6 +532,7 @@ class Workspace(QDialog):
         else:
             target.discard(key)
         self.draw_preview(page)
+        self.update_actions()
 
     def selected_pages(self):
         return [page for index, page in enumerate(self.pages) if not page.saved and
@@ -469,10 +641,12 @@ class Workspace(QDialog):
         stop = self.stop = Cancellation()
         for control in [*self.controls, self.checklist, self.thumbnails]:
             control.setEnabled(False)
+        self.cancel_button.setEnabled(True)
         self.status.setText(message)
 
         def done(future):
             self.stop = None
+            self.cancel_button.setEnabled(False)
             for control in [*self.controls, self.checklist, self.thumbnails]:
                 control.setEnabled(True)
             try:
@@ -484,6 +658,7 @@ class Workspace(QDialog):
             except Exception as error:
                 self.status.setText("Work cancelled." if stop.is_set() else str(error))
             self.refresh()
+            self.update_actions()
 
         mw.taskman.run_in_background(lambda: task(stop), done, uses_collection=False)
 
@@ -528,6 +703,7 @@ class Workspace(QDialog):
         else:
             self.status.setText(f"Saved {count} page(s) as native Image Occlusion notes.")
         self.refresh()
+        self.update_actions()
         if count:
             mw.reset()
 
