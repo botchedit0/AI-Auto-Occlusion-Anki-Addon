@@ -41,6 +41,11 @@ def show_settings(editor, cancel_account):
     form.addRow(usage)
     form.addRow("Vision model", model)
     form.addRow(refresh)
+    colors = QComboBox(dialog)
+    colors.addItem("Different color for each card", True)
+    colors.addItem("Single yellow color", False)
+    colors.setCurrentIndex(0 if config.get("smart_group_colors", True) else 1)
+    form.addRow("Preview mask colors", colors)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)
@@ -140,11 +145,21 @@ def show_settings(editor, cancel_account):
 
     def save():
         text = instructions.toPlainText()
+        group_colors = colors.currentData()
+        if (not model.currentData() and group_colors != config.get("smart_group_colors", True)
+                and provider.currentData() == config.get("smart_provider", "chatgpt")
+                and (accounts.currentData() or "") == (config.get("smart_account") or "")
+                and text == config.get("smart_instructions", "")):
+            latest = settings()
+            latest["smart_group_colors"] = group_colors
+            mw.addonManager.writeConfig(__name__, latest)
+            dialog.accept()
+            return
         if len(text) > 4000 or not model.currentData():
             showWarning("Choose a discovered vision model and use at most 4,000 characters of instructions.", parent=dialog)
             return
         latest = settings()
-        latest.update(smart_provider=provider.currentData(), smart_model=model.currentData(),
+        latest.update(smart_group_colors=group_colors, smart_provider=provider.currentData(), smart_model=model.currentData(),
                       smart_account=accounts.currentData(), smart_instructions=text)
         mw.addonManager.writeConfig(__name__, latest)
         dialog.accept()

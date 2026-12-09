@@ -225,10 +225,15 @@
             region.title = "Card " + location.card + " · " + concept + " · " + mask.id;
             const badge = element("b", String(location.card));
             badge.style.cssText = "position:absolute;left:0;top:0;background:#332b17;color:white;padding:0 3px;font: bold 11px sans-serif;pointer-events:none";
+            // A golden-angle step separates neighboring cards without a fixed palette limit.
+            const hue = ((location.card - 1) * 137.508 + 42) % 360;
+            const colored = s.info?.groupColors !== false;
+            if (colored) badge.style.backgroundColor = `hsl(${hue}, 54%, 20%)`;
             region.append(badge);
             const [x,y,w,h] = mask.box;
             Object.assign(region.style, {position:"absolute", boxSizing:"border-box", border:"1px solid #64521f",
-                background:"rgba(255,209,75,.72)", left:x*100+"%", top:y*100+"%", width:w*100+"%", height:h*100+"%"});
+                borderColor:colored ? `hsl(${hue}, 70%, 28%)` : "#64521f",
+                background:colored ? `hsla(${hue}, 85%, 66%, .76)` : "rgba(255,209,75,.72)", left:x*100+"%", top:y*100+"%", width:w*100+"%", height:h*100+"%"});
             if (!busy && !mask.locked) editRectangle(s, region, mask);
             s.figure.append(region);
         }
@@ -565,6 +570,7 @@
         s.settings = button("Settings", async () => {
             await new Promise(resolve => pycmd("smartOcclusionSettings", resolve));
             await connection(s);
+            render(s);
         });
         s.run = button("Analyze Image", () => run(s));
         s.modify = button("Modify Existing Masks", () => run(s));
