@@ -153,7 +153,7 @@
                 if (!same(box, mask.box)) {
                     s.proposals.push({before:s.draft, notes:[], historyLength:s.history.length});
                     s.draft = s.draft.map(m => m.id === mask.id ? {...m, box} : m);
-                    s.status.textContent = "Rectangle adjusted. Apply to save in Anki.";
+                    s.status.textContent = "Rectangle adjusted. Select Accept Changes to apply it to the editor.";
                 }
                 render(s);
             };
@@ -225,6 +225,9 @@
         }
         s.education.textContent = "";
         const notes = s.proposals.flatMap(p => p.notes);
+        if (notes.some(n => locations.has(n.mask_id))) {
+            s.education.append(element("h3", "Select explanations for Back Extra"));
+        }
         for (const kind of ["Medical corrections", "Step 1 pearls", "Explanations"]) {
             const section = notes.filter(n => n.kind === kind && locations.has(n.mask_id));
             if (section.length) s.education.append(element("h4", kind));
@@ -475,8 +478,41 @@
         current = s;
         s.dialog = element("dialog");
         s.dialog.setAttribute("aria-label", "Smart Occlusion");
-        s.dialog.style.cssText = "box-sizing:border-box;width:92vw;height:90vh;max-width:96vw;max-height:96vh;"
-            + "overflow:auto;overscroll-behavior:contain;background:Canvas;color:CanvasText";
+        s.dialog.className = "smart-occlusion-panel";
+        const style = element("style", `
+            dialog.smart-occlusion-panel {
+                box-sizing:border-box; width:92vw; height:90vh; max-width:96vw; max-height:96vh;
+                overflow:auto; overscroll-behavior:contain; color-scheme:dark; accent-color:#d6afff;
+                background:#1b1120; color:#f8edf8; border:1px solid #614466; border-radius:14px;
+                padding:clamp(12px, 2vw, 28px); box-shadow:0 16px 56px #100914aa;
+            }
+            .smart-occlusion-panel::backdrop { background:#100914b3; }
+            .smart-occlusion-panel header, .smart-occlusion-panel footer, .smart-occlusion-panel .request-actions {
+                display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+            }
+            .smart-occlusion-panel header { justify-content:space-between; }
+            .smart-occlusion-panel h2 { margin:0; font-size:1.4rem; color:inherit; }
+            .smart-occlusion-panel [role=status] { color:#decadf; margin:8px 0 16px; }
+            .smart-occlusion-panel h3 { font-size:1rem; color:inherit; margin:16px 0 6px; }
+            .smart-occlusion-panel textarea {
+                box-sizing:border-box; width:100%; margin:0 0 8px; padding:10px; color:#f8edf8;
+                background:#2b1b31; border:1px solid #906c98; border-radius:7px; font:inherit;
+            }
+            .smart-occlusion-panel button {
+                color:#f8edf8; background:#402c47; border:1px solid #87678e;
+                border-radius:7px; padding:6px 12px; font:inherit; cursor:pointer;
+            }
+            .smart-occlusion-panel button.cancel { background:#ffaecb; color:#381325; }
+            .smart-occlusion-panel button.accept { background:#d6afff; color:#2e153f; }
+            .smart-occlusion-panel button.finish { background:#a1e5b9; color:#12371f; }
+            .smart-occlusion-panel button:enabled:hover { filter:brightness(1.12); }
+            .smart-occlusion-panel button:disabled { opacity:.48; cursor:default; }
+            .smart-occlusion-panel :focus-visible { outline:2px solid #fff0fa; outline-offset:2px; }
+            .smart-occlusion-panel footer {
+                position:sticky; bottom:0; justify-content:flex-end; padding:10px 0;
+                margin-top:12px; background:#1b1120; border-top:1px solid #614466; z-index:1;
+            }
+        `);
         // Anki's toolbar uses window-level wheel events to pan or zoom the canvas.
         s.dialog.addEventListener("wheel", event => {
             event.stopPropagation();
@@ -500,7 +536,7 @@
         s.input = element("textarea");
         s.input.maxLength = 4000;
         s.input.setAttribute("aria-label","Instructions for this image");
-        s.input.style.cssText = "width:98%;margin:8px 0";
+        s.input.id = "smart-occlusion-instructions";
         s.input.value = "Occlude this slide for Step 1.";
         s.input.placeholder = "For example, keep the structures visible and hide only their labels.";
         s.status = element("p"); s.status.setAttribute("role","status");
@@ -512,11 +548,26 @@
         s.run = button("Analyze Image", () => run(s));
         s.modify = button("Modify Existing Masks", () => run(s));
         s.cancel = button("Cancel request", () => cancel(s));
-        s.apply = button("Apply Changes", () => commit(s, apply));
+        s.apply = button("Accept Changes", () => commit(s, apply));
         s.undo = button("Undo AI Changes", () => commit(s, undo));
-        s.close = button("Close", () => dismissPanel(s));
-        s.dialog.append(s.settings, s.status, s.figure, s.input, s.run, s.modify, s.cancel,
-            element("h4","Save approved explanations to Back Extra"), s.education, s.undo, s.apply, s.close);
+        s.close = button("Ready/Finish", () => dismissPanel(s));
+        s.cancel.className = "cancel";
+        s.apply.className = "accept";
+        s.close.className = "finish";
+        s.close.title = "Return to the Anki editor";
+        const header = element("header");
+        header.append(element("h2", "Smart Occlusion"), s.settings);
+        const instructions = element("label", "Instructions for this image");
+        instructions.htmlFor = s.input.id;
+        const heading = element("h3");
+        heading.append(instructions);
+        const requests = element("div");
+        requests.className = "request-actions";
+        requests.append(s.run, s.modify, s.cancel);
+        const footer = element("footer");
+        footer.append(s.undo, s.apply, s.close);
+        s.dialog.append(style, header, s.status, s.figure, heading, s.input, requests,
+            s.education, footer);
         s.dialog.oncancel = event => {
             event.preventDefault();
             if (!s.applying) dismissPanel(s);

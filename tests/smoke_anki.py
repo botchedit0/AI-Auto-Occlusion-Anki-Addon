@@ -93,7 +93,7 @@ class DesktopSmoke:
 
     def cancel_preview(self, _):
         def cancel(_):
-            self.click_preview("Close")
+            self.click_preview("Ready/Finish")
             self.wait_js(f"!{PREVIEW} && maskEditor.getShapes().length === 0", self.legacy_ocr)
 
         self.js(f"({SMART}).click()")
@@ -124,11 +124,11 @@ class DesktopSmoke:
             self.js(f"({PEARL}).click()")
             if self.saved:
                 self.js(f"({APPROVAL}).click()")
-            self.click_preview("Apply Changes")
+            self.click_preview("Accept Changes")
             self.wait_js(f'{PREVIEW}?.textContent.includes("Applied to the native editor.")', close)
 
         def close(_):
-            self.click_preview("Close")
+            self.click_preview("Ready/Finish")
             self.wait_js(f"!{PREVIEW} && maskEditor.getShapes().length === 2", self.verify_groups)
 
         self.js(f"""(() => {{

@@ -67,7 +67,7 @@ The regular profile and AnkiWeb are outside the test workflow.
 1. Paste a screenshot in **Add → Image Occlusion**. Open **Smart Occlusion → Settings → Continue with ChatGPT**.
 2. Authorize plan use, select a discovered vision model, and save. Manage this app’s credit permission under **ChatGPT Settings → Usage**. Each analysis and follow-up asks for approval before sending.
 3. Enter a study instruction and click **Analyze Image**. Ask a follow-up with **Modify Existing Masks**. You can drag or resize preview rectangles and undo a proposal before applying.
-4. Check desired corrections and pearls, then **Apply Changes → Close**. Use the regular native controls to adjust shapes, add tags and save. Identical answers can share a card. Existing non-rectangular shapes and rotated groups appear as protected context. AI-generated regions are rectangles.
+4. Check desired corrections and pearls, then **Accept Changes → Ready/Finish**. Use the regular native controls to adjust shapes, add tags and save. Identical answers can share a card. Existing non-rectangular shapes and rotated groups appear as protected context. AI-generated regions are rectangles.
 5. For local inference select **Local Ollama** in settings and discover installed vision models at the default loopback address.
 
 The latest applied batch can be undone in the current image session before further manual mask changes. Editing starts from the current native rectangles and preserves existing group ordinals where available. Removing or combining a saved group prompts for confirmation. On existing notes Anki can autosave approved edits. Use the isolated collection until the [live checks](docs/local-testing.md) pass on your machine.
