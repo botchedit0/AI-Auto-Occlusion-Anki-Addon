@@ -40,6 +40,13 @@ QLabel, QCheckBox { color: #f8edf8; }
 QLabel[role="title"] { font-size: 23px; font-weight: 700; }
 QLabel[role="secondary"] { color: #decadf; }
 QLabel[role="section"] { font-weight: 700; }
+QLabel[role="analysis-done"] { color: #ffed36; font-size: 20px; font-weight: 800; }
+QPushButton[role="analysis-link"] {
+    background: transparent; color: #dbc3ee; border: 1px solid transparent;
+    font-size: 11px; font-weight: 400; text-decoration: underline; padding: 3px 6px;
+}
+QPushButton[role="analysis-link"]:hover { color: #fff1fa; }
+QPushButton[role="analysis-link"]:focus { border-color: #dbc3ee; }
 QLineEdit, QPlainTextEdit, QComboBox, QListWidget, QScrollArea, QMenu {
     background: #26182c; color: #f8edf8; border: 1px solid #614466;
     border-radius: 7px;
@@ -144,6 +151,15 @@ class Page:
     order: tuple[int, ...] = ()
     undo_masks: list = field(default_factory=list)
     redo_masks: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AnalysisResult:
+    status: str
+    report: str
+    no_masks: int = 0
+    retry_limit: int = 0
+    finished: bool = False
 
 
 def ocr_page(page, config, *, include_image=True):
@@ -542,8 +558,6 @@ class Workspace(QDialog):
         self.background_button.setVisible(False)
         self.background_button.clicked.connect(self.hide)
         actions.addWidget(self.background_button)
-        self.report_button = self.control("Analysis report", self.show_analysis_report)
-        actions.addWidget(self.report_button)
         actions.addStretch()
         self.prepare_button = self.control("Prepare masks", self.prepare)
         self.stage_button = self.control("Add selected pages to Final Review", self.stage_pages, "primary")
@@ -558,6 +572,16 @@ class Workspace(QDialog):
         self.status = self.label("Open or drop a PDF, or paste an image.", "secondary")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        analysis_row = QHBoxLayout()
+        self.done_label = self.label("DONE!", "analysis-done")
+        self.analysis_counts = self.label("", "secondary")
+        self.report_button = self.control("Click here for analysis details", self.show_analysis_report, "analysis-link")
+        self.report_button.setAutoDefault(False)
+        for widget in (self.done_label, self.analysis_counts, self.report_button):
+            widget.hide()
+            analysis_row.addWidget(widget)
+        analysis_row.addStretch()
+        layout.addLayout(analysis_row)
         self.mode.idClicked.connect(self.update_actions)
         self.scope.currentIndexChanged.connect(self.update_actions)
         self.deck_picker.currentIndexChanged.connect(self.update_actions)
@@ -647,6 +671,7 @@ class Workspace(QDialog):
         self.finish_button.setVisible(reviewing)
         self.manual_review.setVisible(reviewing)
         self.include_slide.setVisible(reviewing)
+        self.report_button.setVisible(bool(self.analysis_report))
         self.report_button.setEnabled(bool(self.analysis_report) and not self.stop)
         ready = not self.stop and bool(self.ready_pages())
         self.stage_button.setEnabled(not reviewing and ready)
@@ -778,6 +803,7 @@ class Workspace(QDialog):
                   "Rendering PDF pages…")
 
     def load_document_images(self, images, *, single_image=False):
+        self.clear_analysis_summary()
         self.document_number += 1
         self.populate([Page("Image" if single_image else f"Page {index}", image,
                             order=(self.document_number, index))
@@ -1191,7 +1217,8 @@ class Workspace(QDialog):
                                 for page, request in requests)[:700]
             request_by_page = dict(requests)
             ordinal = {page: index for index, (page, _) in enumerate(requests, 1)}
-            skipped, recovered, exhausted, recovered_empty = [], [], [], []
+            skipped, recovered, recovered_empty = [], [], []
+            exhausted = {}
             completed = empty = 0
             interruption = ""
 
@@ -1218,7 +1245,7 @@ class Workspace(QDialog):
                     if not retry:
                         skipped.append(page)
                     if retry == retries:
-                        exhausted.append(page)
+                        exhausted[page] = str(error)
                     continue
                 mw.taskman.run_on_main(lambda page=page, result=result: show_completed(page, result))
                 completed += 1
@@ -1245,18 +1272,26 @@ class Workspace(QDialog):
                 report_section("Skipped on first pass", skipped),
                 report_section("Recovered and available for Final Review", recovered),
                 report_section("Recovered with no masks", recovered_empty),
-                report_section("Reached retry limit", exhausted),
+                "<b>Reached retry limit (" + str(len(exhausted)) + ")</b><br>" + ("<br>".join(
+                    f"{html.escape(page.title)} · {html.escape(exhausted[page])}"
+                    for page in sorted(exhausted, key=lambda page: page.order)
+                ) or "None"),
                 report_section("Skipped and still pending", pending),
             ]
             if failures:
                 sections.append(f"<b>OCR failures ({len(failures)})</b><br>"
                                 + "<br>".join(html.escape(failure) for failure in failures))
-            return summary, "<p>" + "</p><p>".join([html.escape(summary), *sections]) + "</p>"
+            report = "<p>" + "</p><p>".join([html.escape(summary), *sections]) + "</p>"
+            finished = not stop.is_set() and not interruption and not deferred
+            status = f"Analyzed {completed} of {len(pages)} pages." if finished else summary
+            return AnalysisResult(status, report, empty, len(exhausted), finished)
 
         def after_ai(result):
-            summary, report = result
-            self.analysis_report = report
-            self.status.setText(summary + " Open Analysis report for page numbers.")
+            self.analysis_report = result.report
+            self.status.setText(result.status)
+            self.done_label.setVisible(result.finished)
+            self.analysis_counts.setText(f"No masks: {result.no_masks}  ·  Retry limit reached: {result.retry_limit}")
+            self.analysis_counts.setVisible(result.finished)
 
         if ai:
             provider_message = ("Allow ChatGPT to analyze the selected images with their OCR and study instructions? "
@@ -1269,7 +1304,7 @@ class Workspace(QDialog):
                            f"Retries per failed page: {retries}.", parent=self, defaultno=True):
                 return
             follow_page = self.current()
-            self.analysis_report = ""
+            self.clear_analysis_summary()
 
             def analyze_batch(stop):
                 requests, failures = run_ocr(stop)
@@ -1277,7 +1312,7 @@ class Workspace(QDialog):
                     run_state = "Analysis cancelled." if stop.is_set() else "OCR could not prepare any selected pages."
                     report = "<p>" + html.escape(run_state) + "</p>" + "<br>".join(
                         html.escape(failure) for failure in failures)
-                    return run_state, report
+                    return AnalysisResult(run_state, report)
                 return run_ai(stop, requests, failures)
 
             self.work(analyze_batch, after_ai, "Running local OCR before AI analysis…",
@@ -1292,9 +1327,15 @@ class Workspace(QDialog):
 
             self.work(run_ocr, after_ocr, "Running local OCR…", stop_at_review=self.review_completed_pages)
 
+    def clear_analysis_summary(self):
+        self.analysis_report = ""
+        self.done_label.hide()
+        self.analysis_counts.hide()
+        self.report_button.hide()
+
     def show_analysis_report(self):
         if self.analysis_report:
-            showInfo(self.analysis_report, parent=self)
+            showInfo(self.analysis_report, parent=self, title="Analysis details")
 
     def split_page(self):
         page = self.current()
