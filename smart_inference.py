@@ -1,4 +1,4 @@
-"""Real multimodal providers. No automatic retries, model downloads or paid fallback."""
+"""Single-request multimodal provider transport."""
 import base64
 import json
 from dataclasses import asdict
@@ -74,8 +74,10 @@ def read_stream(stream, cancelled):
             return "".join(parts)
         elif kind in ("error", "response.failed", "response.incomplete"):
             error = msg.get("response", {}).get("error") or msg.get("error") or msg
+            if error.get("code") == "rate_limit_exceeded":
+                raise ProviderError("The provider rate limited this request.", retry_inference=True)
             if error.get("code") in ("subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable",
-                                      "rate_limit_exceeded", "insufficient_quota"):
+                                      "insufficient_quota"):
                 raise ProviderError("ChatGPT plan usage is unavailable. Check Settings → Usage. No retry was sent.")
             raise ValueError("ChatGPT could not complete the response.")
     raise ValueError("The stream ended before ChatGPT confirmed completion.")

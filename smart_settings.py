@@ -5,7 +5,7 @@ from aqt import mw
 from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton, QSpinBox
 from aqt.utils import showInfo, showWarning
 
-from .smart_analysis import (AUTO_BATCH_PAGES, DEFAULT_MCQ_MASKS, MAX_BATCH_PAGES, MCQ_REGIONS,
+from .smart_analysis import (DEFAULT_MCQ_MASKS, MAX_BATCH_PAGES, MCQ_REGIONS,
                              configured_batch_pages)
 from .smart_inference import models
 from .smart_session import Store, sign_in, sign_out
@@ -64,10 +64,14 @@ def show_settings(editor, cancel_account):
     form.addRow("Multiple Choice AI settings", mcq_masks)
     batch_pages = QSpinBox(dialog)
     batch_pages.setRange(0, MAX_BATCH_PAGES)
-    batch_pages.setSpecialValueText(f"Auto (starts at {AUTO_BATCH_PAGES})")
+    batch_pages.setSpecialValueText("Auto (all included pages)")
     batch_pages.setValue(configured_batch_pages(config))
-    batch_pages.setToolTip("Pages per Full PDF AI run. Auto reduces the next batch after a provider timeout.")
+    batch_help = QLabel("Auto processes every included study page. Each page uses a separate AI request. "
+                        "Set a smaller batch to review results sooner or shorten each run.")
+    batch_help.setWordWrap(True)
+    batch_pages.setToolTip(batch_help.text())
     form.addRow("AI pages per batch", batch_pages)
+    form.addRow(batch_help)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)

@@ -56,9 +56,10 @@ class Cancellation(threading.Event):
 
 
 class ProviderError(ValueError):
-    def __init__(self, message, *, retry_revocation=False):
+    def __init__(self, message, *, retry_revocation=False, retry_inference=False):
         super().__init__(message)
         self.retry_revocation = retry_revocation
+        self.retry_inference = retry_inference
 
 
 class ProviderTimeout(ProviderError):
@@ -83,15 +84,25 @@ def http(url, *, data=None, headers=None):
             403: "Access denied. Check the account’s plan permissions.",
             429: "Usage limit reached. Check ChatGPT Settings → Usage before trying again.",
         }.get(error.code, f"Provider returned HTTP {error.code}.")
+        temporary_rate_limit = False
+        if error.code == 429:
+            try:
+                details = json.loads(error.read(32_768))
+                temporary_rate_limit = details.get("error", {}).get("code") == "rate_limit_exceeded"
+            except (ValueError, AttributeError, OSError):
+                pass
         error.close()
         if error.code in (408, 504):
-            raise ProviderTimeout("The provider request timed out.", retry_revocation=True) from None
-        raise ProviderError(message, retry_revocation=error.code >= 500) from None
+            raise ProviderTimeout("The provider request timed out.", retry_revocation=True, retry_inference=True) from None
+        if temporary_rate_limit:
+            message = "The provider rate limited this request."
+        raise ProviderError(message, retry_revocation=error.code >= 500,
+                            retry_inference=temporary_rate_limit or error.code >= 500) from None
     except (URLError, TimeoutError) as error:
         if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
-            raise ProviderTimeout("The provider request timed out.", retry_revocation=True) from None
+            raise ProviderTimeout("The provider request timed out.", retry_revocation=True, retry_inference=True) from None
         raise ProviderError("Could not reach the provider. Check the connection and try again.",
-                            retry_revocation=True) from None
+                            retry_revocation=True, retry_inference=True) from None
 
 
 def json_http(url, **kwargs):

@@ -7,6 +7,7 @@ from .ocr_engine import _recognize
 from .smart_provider import AnalysisRequest, Word
 from .smart_edits import apply_edits
 from .smart_inference import infer
+from .smart_session import ProviderError
 
 
 MAX_PNG_BYTES = 16 * 1024 * 1024
@@ -71,7 +72,7 @@ sections. Skip material with no clear cue-answer pair. Return no masks if
 nothing on this page makes a useful visual cloze."""
 
 
-AUTO_BATCH_PAGES = 25
+AI_PAGE_RETRY_DELAYS = (1, 2, 4, 8, 16)
 MAX_BATCH_PAGES = 1000
 
 
@@ -108,6 +109,24 @@ def multiple_choice_extras(result):
     """Select answer explanations linked to the question's own mask group."""
     groups = {mask["id"]: mask["group"] for mask in result["masks"]}
     return [note for note in result["extra"] if groups.get(note["mask_id"], "").startswith("mcq-")]
+
+
+def retry_page_analysis(analyze, cancelled, on_retry):
+    """Retry a failed page independently and keep account-level errors fatal."""
+    for attempt in range(len(AI_PAGE_RETRY_DELAYS) + 1):
+        if cancelled.is_set():
+            raise ValueError("Analysis cancelled.")
+        try:
+            return analyze()
+        except (ValueError, OSError) as error:
+            if isinstance(error, ProviderError) and not error.retry_inference:
+                raise
+            if attempt == len(AI_PAGE_RETRY_DELAYS):
+                raise ValueError(f"Failed after {attempt + 1} attempts. {error}") from error
+            delay = AI_PAGE_RETRY_DELAYS[attempt]
+            on_retry(attempt + 1, len(AI_PAGE_RETRY_DELAYS), delay)
+            if cancelled.wait(delay):
+                raise ValueError("Analysis cancelled.") from None
 
 
 def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline, *, model_checked=False):

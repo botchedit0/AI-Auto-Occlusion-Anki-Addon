@@ -44,3 +44,27 @@ class VisualClozeTest(unittest.TestCase):
             "extra": [{"mask_id": "choices", "text": "AI-inferred: B"}, {"mask_id": "term", "text": "Other"}],
         }
         self.assertEqual(analysis.multiple_choice_extras(result), [result["extra"][0]])
+
+    def test_retries_only_the_failed_page_up_to_five_times(self):
+        stop = unittest.mock.Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = False
+        attempt = unittest.mock.Mock(side_effect=[TimeoutError("fixture")] * 5 + ["completed"])
+        on_retry = unittest.mock.Mock()
+        self.assertEqual(analysis.retry_page_analysis(attempt, stop, on_retry), "completed")
+        self.assertEqual(attempt.call_count, 6)
+        self.assertEqual(on_retry.call_count, 5)
+
+        attempt = unittest.mock.Mock(side_effect=ValueError("invalid response"))
+        with self.assertRaisesRegex(ValueError, "Failed after 6 attempts"):
+            analysis.retry_page_analysis(attempt, stop, on_retry)
+        self.assertEqual(attempt.call_count, 6)
+
+    def test_account_failure_stops_without_retry(self):
+        attempt = unittest.mock.Mock(side_effect=analysis.ProviderError("quota exhausted"))
+        stop = unittest.mock.Mock()
+        stop.is_set.return_value = False
+        with self.assertRaisesRegex(analysis.ProviderError, "quota exhausted"):
+            analysis.retry_page_analysis(attempt, stop, unittest.mock.Mock())
+        attempt.assert_called_once()
+        stop.wait.assert_not_called()
