@@ -1,5 +1,12 @@
 # Auto Image Occlusion - Anki Addon
 
+## Install the Smart Occlusion beta
+
+Download `smart-occlusion.ankiaddon` from this fork’s [GitHub Releases](https://github.com/botchedit0/AI-Auto-Occlusion-Anki-Addon/releases) when a pre-release asset is available. In desktop Anki, choose **Tools → Add-ons → Install from file**, select the file, and restart. Open **Tools → Smart Image Occlusion** to get started.
+
+See the [Smart Occlusion setup instructions](https://github.com/botchedit0/AI-Auto-Occlusion-Anki-Addon/tree/smart-occlusion#install-smart-occlusion-from-github) for prerequisites, AI setup, and privacy details.
+
+
 Automatically detect text regions in images and create Image Occlusion shapes with one click. Works with Anki's native Image Occlusion editor (25.09+).
 
 ![Anki Version](https://img.shields.io/badge/anki-25.09+-green)
