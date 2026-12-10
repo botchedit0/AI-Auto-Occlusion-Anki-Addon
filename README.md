@@ -39,16 +39,16 @@ brew install tesseract
 
 **Additional languages:** Install via package manager (e.g. `sudo apt-get install tesseract-ocr-spa`) or download `.traineddata` files from [tessdata](https://github.com/tesseract-ocr/tessdata) into Tesseract's tessdata directory.
 
-### Install Addon
+### Install Smart Occlusion from GitHub
 
-**Original OCR-only release:** Tools > Add-ons > Get Add-ons > code `1414192727`
+1. On the [Releases page](https://github.com/botchedit0/AI-Auto-Occlusion-Anki-Addon/releases), open the Smart Occlusion pre-release and download `smart-occlusion.ankiaddon` under **Assets**. The automatically generated source archives are for developers.
+2. In desktop Anki 25.09 or newer, choose **Tools → Add-ons → Install from file**, then select `smart-occlusion.ankiaddon`.
+3. Restart Anki. Open **Tools → Smart Image Occlusion** for PDFs, or open **Add → Image Occlusion** for a single image.
 
-**Manual:** Copy this folder to your Anki addons directory:
-- Windows: `%APPDATA%\Anki2\addons21\`
-- macOS: `~/Library/Application Support/Anki2/addons21/`
-- Linux: `~/.local/share/Anki2/addons21/`
+If the Releases page has no `.ankiaddon` asset yet, see [how to build the installer](docs/chatgpt-sign-in.md#build-the-installer).
+Tesseract is required for OCR and the current AI workflow. For AI, set up your own ChatGPT sign-in or select a vision model in local Ollama. ChatGPT analysis sends selected page images, OCR text, and instructions to OpenAI after you approve the run. See the [privacy and sign-in details](docs/chatgpt-sign-in.md).
 
-Restart Anki after installation. The magic wand uses local OCR. Smart Occlusion also requires a configured vision provider.
+If you already test Smart Occlusion using the development launcher, test the release package in a separate clean profile to avoid loading both copies. The original author's OCR-only AnkiWeb add-on uses code `1414192727`.
 
 ## Usage
 

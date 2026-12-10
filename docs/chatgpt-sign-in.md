@@ -20,6 +20,8 @@ The browser handles your ChatGPT password. Anki saves the selected account, last
 image prompt, and add-on preferences in its local configuration. Approved
 inference requests send study material to the selected provider.
 
+### Build the installer
+
 Build public releases from an explicit list of committed runtime files. Run this
 from the repository root to produce the archive for the AnkiWeb add-on page.
 
