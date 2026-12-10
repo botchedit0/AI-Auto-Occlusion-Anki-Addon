@@ -14,8 +14,8 @@ from anki.stdmodels import StockNotetypeKind
 from aqt import gui_hooks, mw
 from aqt.qt import (
     QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QColorDialog, QComboBox, QDialog,
-    QFileDialog, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QKeySequence, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPlainTextEdit, QPen, QPixmap,
+    QFileDialog, QFrame, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QKeySequence, QLabel, QLineEdit,
+    QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPlainTextEdit, QPen, QPixmap, QPoint,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
@@ -394,6 +394,8 @@ class Workspace(QDialog):
         self.analysis_report = ""
         self.analysis_view = None
         self.review_excluded = set()
+        self.image_maximized = False
+        self.restore_normal_window = False
         self.live_preview = False
         self.stop = None
         self.setWindowTitle("Smart Image Occlusion")
@@ -416,6 +418,16 @@ class Workspace(QDialog):
         header.addWidget(source)
         header.addWidget(self.control("Settings", self.open_settings))
         layout.addLayout(header)
+        window_layout = layout
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        page_body = QWidget()
+        self.page_scroll.setWidget(page_body)
+        window_layout.addWidget(self.page_scroll, 1)
+        layout = QVBoxLayout(page_body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
 
         self.mode = QButtonGroup(self)
         modes = QHBoxLayout()
@@ -506,15 +518,29 @@ class Workspace(QDialog):
         layout.addWidget(self.thumbnails)
         content = QSplitter(Qt.Orientation.Horizontal)
         self.preview = PagePreview(self)
-        scroll = QScrollArea()
-        scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        scroll.setWidget(self.preview)
-        content.addWidget(scroll)
+        self.analysis_image_scroll = QScrollArea()
+        self.analysis_image_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.analysis_image_scroll.setWidget(self.preview)
+        self.image_area = QWidget()
+        self.image_layout = QVBoxLayout(self.image_area)
+        self.image_layout.setContentsMargins(0, 0, 0, 0)
+        self.image_layout.addWidget(self.analysis_image_scroll)
+        content.addWidget(self.image_area)
         sidebar = QVBoxLayout()
         sidebar.setContentsMargins(8, 0, 0, 0)
         self.manual_review = self.control("Manual review", self.toggle_manual_review)
         self.manual_review.setCheckable(True)
         sidebar.addWidget(self.manual_review)
+        edit_actions = QHBoxLayout()
+        self.maximize_image_button = self.control("Maximize image", self.toggle_maximized_image)
+        self.maximize_image_button.setAutoDefault(False)
+        self.done_edit_button = self.control("Done", self.finish_manual_review, "finish")
+        self.done_edit_button.setAutoDefault(False)
+        edit_actions.addWidget(self.maximize_image_button)
+        edit_actions.addWidget(self.done_edit_button)
+        self.manual_edit_controls = QWidget()
+        self.manual_edit_controls.setLayout(edit_actions)
+        sidebar.addWidget(self.manual_edit_controls)
         group_actions = QHBoxLayout()
         self.group_button = self.control("Group selected", lambda: self.regroup_masks(ungroup=False))
         self.ungroup_button = self.control("Ungroup selected", lambda: self.regroup_masks(ungroup=True))
@@ -543,6 +569,7 @@ class Workspace(QDialog):
         content.addWidget(review)
         content.setSizes([690, 340])
         layout.addWidget(content, 1)
+        layout = window_layout
 
         actions = QHBoxLayout()
         self.cancel_button = QPushButton("Cancel work")
@@ -620,6 +647,7 @@ class Workspace(QDialog):
         self.study_goal.setCurrentIndex(0)
 
     def page_changed(self, row):
+        self.restore_image_size()
         self.manual_review.setChecked(False)
         self.preview.drag = None
         self.preview.selected_mask = None
@@ -663,10 +691,13 @@ class Workspace(QDialog):
         reviewing = self.reviewing
         for widget in (self.source_button, self.mode_row, self.prompt_row, self.prepare_button, self.stage_button):
             widget.setVisible(not reviewing)
-        self.deck_row.setVisible(reviewing)
-        self.tags_panel.setVisible(reviewing)
+        self.deck_row.setVisible(reviewing and not self.image_maximized)
+        self.tags_panel.setVisible(reviewing and not self.image_maximized)
         self.tag_deck_button.setEnabled(reviewing and not self.stop and self.deck_picker.currentData() is not None)
-        self.group_controls.setVisible(reviewing and self.manual_review.isChecked())
+        manual = reviewing and self.manual_review.isChecked()
+        self.group_controls.setVisible(manual)
+        self.manual_edit_controls.setVisible(manual)
+        self.maximize_image_button.setText("Restore image" if self.image_maximized else "Maximize image")
         self.update_group_actions()
         self.finish_button.setVisible(reviewing)
         self.manual_review.setVisible(reviewing)
@@ -723,13 +754,28 @@ class Workspace(QDialog):
             self.review_excluded = {page for row, page in enumerate(self.pages) if not self.is_included(row)}
             pages, row, included = self.analysis_view
             self.analysis_view = None
+            self.set_final_review_scroll(False)
             self.populate(pages, row, included=included)
             self.status.setText("Continue analyzing or add more pages to Final Review.")
         else:
             self.analysis_view = (self.pages, self.thumbnails.currentRow(),
                                   set(self.selected_pages()))
+            self.set_final_review_scroll(True)
             self.populate(self.review_queue.copy(), included=set(self.review_queue) - self.review_excluded)
             self.status.setText("Review the checked pages and choose a destination deck before clicking Ready/Finish.")
+
+    def set_final_review_scroll(self, reviewing):
+        if reviewing:
+            self.analysis_image_scroll.takeWidget()
+            self.analysis_image_scroll.hide()
+            self.image_layout.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+            self.preview.show()
+        else:
+            self.image_layout.removeWidget(self.preview)
+            self.analysis_image_scroll.setWidget(self.preview)
+            self.analysis_image_scroll.show()
+        self.page_scroll.verticalScrollBar().setValue(0)
+        self.page_scroll.horizontalScrollBar().setValue(0)
 
     def remove_from_review(self):
         page = self.current()
@@ -833,6 +879,9 @@ class Workspace(QDialog):
         return active and not self.stop and self.is_selectable(page)
 
     def toggle_manual_review(self):
+        if not self.manual_review.isChecked():
+            self.finish_manual_review()
+            return
         self.preview.drag = None
         self.selected_masks.clear()
         self.update_actions()
@@ -844,6 +893,40 @@ class Workspace(QDialog):
             self.preview.setFocus()
             self.status.setText("Shift-click to select boxes. G groups, U ungroups, C changes color. "
                                 "Press ? for shortcuts.")
+
+    def toggle_maximized_image(self):
+        if self.image_maximized:
+            self.restore_image_size()
+        else:
+            self.image_maximized = True
+            self.restore_normal_window = not (self.isMaximized() or self.isFullScreen())
+            if self.restore_normal_window:
+                self.showMaximized()
+        self.update_actions()
+        page = self.current()
+        if page:
+            self.draw_preview(page)
+        top = self.preview.mapTo(self.page_scroll.widget(), QPoint(0, 0)).y()
+        self.page_scroll.verticalScrollBar().setValue(top)
+        self.preview.setFocus()
+
+    def restore_image_size(self):
+        if self.image_maximized:
+            self.image_maximized = False
+            if self.restore_normal_window:
+                self.showNormal()
+            self.restore_normal_window = False
+
+    def finish_manual_review(self):
+        self.restore_image_size()
+        self.manual_review.setChecked(False)
+        self.preview.drag = None
+        self.preview.selected_mask = None
+        self.preview.zoom = 1.0
+        self.selected_masks.clear()
+        self.refresh()
+        self.update_actions()
+        self.status.setText("Manual edits kept in Final Review.")
 
     def toggle_selected_mask(self, mask):
         key = mask["id"]
@@ -1044,10 +1127,19 @@ class Workspace(QDialog):
             Qt.TransformationMode.SmoothTransformation)))
 
     def draw_preview(self, page):
-        zoom = self.preview.zoom if self.reviewing else 1.0
-        pixmap = self.render_preview(page, QSize(round(650 * zoom), round(660 * zoom)))
+        if self.reviewing:
+            width = 650
+            if self.image_maximized and self.screen():
+                width = max(width, self.screen().availableGeometry().width() - 390)
+            width = max(1, round(width * self.preview.zoom))
+            height = max(1, round(width * page.image.height() / page.image.width()))
+            size = QSize(width, height)
+        else:
+            size = QSize(650, 660)
+        pixmap = self.render_preview(page, size)
         self.preview.setPixmap(pixmap)
         self.preview.setFixedSize(pixmap.size())
+        self.image_area.setMinimumSize(pixmap.size() if self.reviewing else QSize(0, 0))
 
     def render_preview(self, page, size, *, show_numbers=True):
         pixmap = QPixmap.fromImage(page.image.scaled(
@@ -1094,6 +1186,8 @@ class Workspace(QDialog):
         page = self.current()
         if not page:
             self.preview.clear()
+            self.preview.setFixedSize(0, 0)
+            self.image_area.setMinimumSize(0, 0)
             return
         self.draw_preview(page)
         groups = page_groups(page)
