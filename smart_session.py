@@ -61,6 +61,10 @@ class ProviderError(ValueError):
         self.retry_revocation = retry_revocation
 
 
+class ProviderTimeout(ProviderError):
+    """The connection or provider reported a timeout."""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -80,8 +84,12 @@ def http(url, *, data=None, headers=None):
             429: "Usage limit reached. Check ChatGPT Settings → Usage before trying again.",
         }.get(error.code, f"Provider returned HTTP {error.code}.")
         error.close()
+        if error.code in (408, 504):
+            raise ProviderTimeout("The provider request timed out.", retry_revocation=True) from None
         raise ProviderError(message, retry_revocation=error.code >= 500) from None
-    except (URLError, TimeoutError):
+    except (URLError, TimeoutError) as error:
+        if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+            raise ProviderTimeout("The provider request timed out.", retry_revocation=True) from None
         raise ProviderError("Could not reach the provider. Check the connection and try again.",
                             retry_revocation=True) from None
 

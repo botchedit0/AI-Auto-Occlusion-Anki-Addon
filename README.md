@@ -199,7 +199,9 @@ numbering starts separately for each page.
 
 
 Full PDF analysis sends one page per AI request and keeps completed drafts while
-the workspace stays open. Run **Analyze with AI** again in Full PDF mode after a
+the workspace stays open. **Settings → AI pages per batch** defaults to **Auto**,
+which starts with up to 25 pages and reduces the next batch after a provider
+timeout in the same workspace. Enter a page count to use a fixed batch size. Run **Analyze with AI** again in Full PDF mode after a
 provider interruption to continue with unfinished pages. To redo completed pages,
 use **Page actions → Reanalyze completed pages**. Provider usage limits still
 apply to the run.

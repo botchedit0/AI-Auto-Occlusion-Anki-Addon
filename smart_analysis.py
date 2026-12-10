@@ -71,6 +71,15 @@ sections. Skip material with no clear cue-answer pair. Return no masks if
 nothing on this page makes a useful visual cloze."""
 
 
+AUTO_BATCH_PAGES = 25
+MAX_BATCH_PAGES = 1000
+
+
+def configured_batch_pages(config):
+    size = config.get("smart_batch_pages", 0)
+    return size if type(size) is int and 0 <= size <= MAX_BATCH_PAGES else 0
+
+
 DEFAULT_MCQ_MASKS = 7
 MCQ_REGIONS = ("choices", "printed answer", "explanation")
 

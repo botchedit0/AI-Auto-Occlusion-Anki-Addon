@@ -19,11 +19,12 @@ from aqt.utils import askUser, showWarning
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
-from .smart_analysis import analyze_visual_cloze, multiple_choice_extras, words_from_tsv
+from .smart_analysis import (AUTO_BATCH_PAGES, analyze_visual_cloze, configured_batch_pages,
+                             multiple_choice_extras, words_from_tsv)
 from .smart_edits import apply_edits
 from .smart_inference import infer, validate_model
 from .smart_provider import AnalysisRequest
-from .smart_session import Cancellation, ProviderError, Store
+from .smart_session import Cancellation, ProviderError, ProviderTimeout, Store
 from .smart_settings import settings, show_settings
 
 NOTE_TYPE = "Smart Image Occlusion"
@@ -243,6 +244,7 @@ class Workspace(QDialog):
         self.review_queue = []
         self.analysis_view = None
         self.review_excluded = set()
+        self.auto_batch_pages = AUTO_BATCH_PAGES
         self.stop = None
         self.setWindowTitle("Smart Image Occlusion")
         self.resize(1100, 740)
@@ -679,6 +681,13 @@ class Workspace(QDialog):
                 self.status.setText("All selected pages have been analyzed. Use Page actions to reanalyze them.")
                 return
             pages = remaining
+        full_pdf_ai = ai and bool(self.scope.currentIndex())
+        custom_batch = configured_batch_pages(config)
+        deferred = 0
+        if full_pdf_ai:
+            limit = custom_batch or self.auto_batch_pages
+            deferred = max(0, len(pages) - limit)
+            pages = pages[:limit]
         store = Store(mw.pm.base)
         provider = config.get("smart_provider", "chatgpt")
         instruction = self.prompt.text().strip() or "Create focused recall cards for this material."
@@ -718,8 +727,12 @@ class Workspace(QDialog):
                     result = analyze_visual_cloze(page.title, request, config, store, stop,
                                                   instruction, outline, model_checked=True)
                 except (ProviderError, OSError) as error:
+                    if full_pdf_ai and not custom_batch and isinstance(error, (ProviderTimeout, TimeoutError)):
+                        next_size = max(1, len(pages) // 2)
+                    else:
+                        next_size = None
                     return (f"Stopped at {page.title} after analyzing {completed} of {len(requests)} pages. "
-                            f"{error} Run Full PDF again to resume unfinished pages.")
+                            f"{error} Run Full PDF again to resume unfinished pages.", next_size)
                 except ValueError as error:
                     failures.append(f"{page.title}: {error}")
                     continue
@@ -739,7 +752,16 @@ class Workspace(QDialog):
             message = f"Analyzed {completed} of {len(pages)} pages. {empty} had no useful masks."
             if failures:
                 message += f" {len(failures)} failed and can be retried. First error on {failures[0]}"
-            return message
+            if deferred:
+                message += f" {deferred} more selected pages remain for later runs."
+            return message, None
+
+        def after_ai(result):
+            message, next_size = result
+            if next_size is not None:
+                self.auto_batch_pages = next_size
+                message += f" Auto will try up to {next_size} pages on the next run."
+            self.status.setText(message)
 
         def after_ocr(result):
             requests, failures = result
@@ -753,9 +775,10 @@ class Workspace(QDialog):
                                 if provider == "chatgpt" else "Build answer-only masks with your local Ollama model?")
             replace = " This replaces the existing draft masks on each analyzed page." if any(
                 page.masks for page, _ in requests) else ""
-            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}",
+            batch = f" This run leaves {deferred} selected page(s) for later." if deferred else ""
+            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}{batch}",
                        parent=self, defaultno=True):
-                self.work(lambda stop: run_ai(stop, requests, failures), self.status.setText,
+                self.work(lambda stop: run_ai(stop, requests, failures), after_ai,
                           "Building visual clozes with AI…")
 
         self.work(run_ocr, after_ocr, "Running local OCR…")

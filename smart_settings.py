@@ -2,10 +2,11 @@
 from threading import Event
 
 from aqt import mw
-from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton
+from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton, QSpinBox
 from aqt.utils import showInfo, showWarning
 
-from .smart_analysis import DEFAULT_MCQ_MASKS, MCQ_REGIONS
+from .smart_analysis import (AUTO_BATCH_PAGES, DEFAULT_MCQ_MASKS, MAX_BATCH_PAGES, MCQ_REGIONS,
+                             configured_batch_pages)
 from .smart_inference import models
 from .smart_session import Store, sign_in, sign_out
 
@@ -61,6 +62,12 @@ def show_settings(editor, cancel_account):
     selected = mcq_masks.findData(config.get("smart_mcq_masks", DEFAULT_MCQ_MASKS))
     mcq_masks.setCurrentIndex(max(0, selected))
     form.addRow("Multiple Choice AI settings", mcq_masks)
+    batch_pages = QSpinBox(dialog)
+    batch_pages.setRange(0, MAX_BATCH_PAGES)
+    batch_pages.setSpecialValueText(f"Auto (starts at {AUTO_BATCH_PAGES})")
+    batch_pages.setValue(configured_batch_pages(config))
+    batch_pages.setToolTip("Pages per Full PDF AI run. Auto reduces the next batch after a provider timeout.")
+    form.addRow("AI pages per batch", batch_pages)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)
@@ -163,8 +170,9 @@ def show_settings(editor, cancel_account):
         preferences = dict(smart_group_colors=colors.currentData(),
                            smart_auto_corrections=corrections.isChecked(),
                            smart_auto_pearls=pearls.isChecked(),
-                           smart_mcq_masks=mcq_masks.currentData())
-        defaults = dict(smart_group_colors=True, smart_mcq_masks=DEFAULT_MCQ_MASKS)
+                           smart_mcq_masks=mcq_masks.currentData(),
+                           smart_batch_pages=batch_pages.value())
+        defaults = dict(smart_group_colors=True, smart_mcq_masks=DEFAULT_MCQ_MASKS, smart_batch_pages=0)
         if (not model.currentData()
                 and any(value != config.get(key, defaults.get(key, False)) for key, value in preferences.items())
                 and provider.currentData() == config.get("smart_provider", "chatgpt")
