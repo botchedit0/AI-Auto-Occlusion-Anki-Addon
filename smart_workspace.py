@@ -293,6 +293,7 @@ class Workspace(QDialog):
         self.review_queue = []
         self.analysis_view = None
         self.review_excluded = set()
+        self.live_preview = False
         self.stop = None
         self.setWindowTitle("Smart Image Occlusion")
         self.resize(1100, 740)
@@ -536,7 +537,7 @@ class Workspace(QDialog):
         self.prepare_button.setText(("Draw masks", "Run OCR", "Analyze with AI")[self.mode.checkedId()])
         self.prepare_button.setEnabled(bool(editable or (not reviewing and not self.stop
                                                         and self.scope.currentIndex() and self.selected_pages())))
-        self.page_jump.setEnabled(bool(self.pages) and not self.stop)
+        self.page_jump.setEnabled(bool(self.pages) and (not self.stop or self.live_preview))
         self.reanalyze_action.setVisible(not reviewing)
         self.reanalyze_action.setEnabled(self.mode.checkedId() == 2 and self.prepare_button.isEnabled())
         self.split_action.setVisible(not reviewing)
@@ -607,7 +608,9 @@ class Workspace(QDialog):
         self.pages = pages
         for page in pages:
             suffix = " · Sent" if page.saved else " · Queued" if not self.is_selectable(page) else ""
-            item = QListWidgetItem(QIcon(QPixmap.fromImage(page.image)), page.title + suffix)
+            if not suffix and page.ai_complete:
+                suffix = " · Analyzed" if page.masks else " · No masks"
+            item = QListWidgetItem(self.page_thumbnail(page), page.title + suffix)
             selected = self.is_selectable(page) and (included is None or page in included)
             item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
             if not self.is_selectable(page):
@@ -716,25 +719,41 @@ class Workspace(QDialog):
             self.select_mask(page.masks[-1])
         self.update_actions()
 
+    def page_thumbnail(self, page):
+        if page.ai_complete:
+            return QIcon(self.render_preview(page, self.thumbnails.iconSize(), show_numbers=False))
+        return QIcon(QPixmap.fromImage(page.image.scaled(
+            self.thumbnails.iconSize(), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)))
+
     def draw_preview(self, page):
-        pixmap = QPixmap.fromImage(page.image).scaled(
-            QSize(650, 660), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        pixmap = self.render_preview(page, QSize(650, 660))
+        self.preview.setPixmap(pixmap)
+        self.preview.setFixedSize(pixmap.size())
+
+    def render_preview(self, page, size, *, show_numbers=True):
+        pixmap = QPixmap.fromImage(page.image.scaled(
+            size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        if not page.masks:
+            return pixmap
         painter = QPainter(pixmap)
         groups = page_groups(page)
+        group_colors = settings().get("smart_group_colors", True)
         for mask in page.masks:
             number = groups[mask["group"]]
             hue = round(((number - 1) * 137.508 + 42) % 360)
             color = QColor.fromHsl(hue, 215, 170, 80 if mask["id"] in page.excluded else 200)
-            if not settings().get("smart_group_colors", True):
+            if not group_colors:
                 color = QColor(255, 209, 75, color.alpha())
             x, y, w, h = mask["box"]
             rect = QRectF(x * pixmap.width(), y * pixmap.height(), w * pixmap.width(), h * pixmap.height())
             painter.fillRect(rect, color)
             painter.setPen(QPen(QColor("#24152b")))
             painter.drawRect(rect)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
+            if show_numbers:
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
         selected = self.preview.selected_mask
-        if selected and self.reviewing and self.manual_review.isChecked():
+        if show_numbers and selected and self.reviewing and self.manual_review.isChecked():
             x, y, w, h = selected["box"]
             outline = QRectF(x * pixmap.width(), y * pixmap.height(), w * pixmap.width(), h * pixmap.height())
             painter.setPen(QPen(QColor("#ffffff"), 2))
@@ -742,8 +761,7 @@ class Workspace(QDialog):
             painter.fillRect(self.preview.handle_rect(outline), QColor("#1b1120"))
             painter.drawRect(self.preview.handle_rect(outline))
         painter.end()
-        self.preview.setPixmap(pixmap)
-        self.preview.setFixedSize(pixmap.size())
+        return pixmap
 
     def refresh(self, *_):
         self.checklist.clear()
@@ -834,6 +852,37 @@ class Workspace(QDialog):
                     prepared.append((page, request))
             return prepared, failures
 
+        def show_completed(page, result):
+            nonlocal follow_page, following
+            page.masks = result["masks"]
+            page.answer_only = True
+            page.corrections, page.pearls = result["corrections"], result["pearls"]
+            page.answers = multiple_choice_extras(result)
+            page.excluded.clear()
+            page.approved = {i for i, note in enumerate(page.corrections + page.pearls + page.answers)
+                             if i >= len(page.corrections) + len(page.pearls)
+                             or config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
+            page.ai_complete = True
+            row = page_rows[page]
+            item = self.thumbnails.item(row)
+            self.thumbnails.blockSignals(True)
+            item.setIcon(self.page_thumbnail(page))
+            item.setText(f"{page.title} · Analyzed" if page.masks else f"{page.title} · No masks")
+            self.thumbnails.blockSignals(False)
+            if following and self.current() is follow_page:
+                follow_page = page
+                if self.current() is not page:
+                    self.thumbnails.setCurrentRow(row)
+                    return
+            else:
+                following = False
+            if self.current() is page:
+                self.refresh()
+
+        page_rows = {page: row for row, page in enumerate(self.pages)}
+        follow_page = None
+        following = True
+
         def run_ai(stop, requests, failures):
             validate_model(provider, store, config.get("smart_account"), config.get("smart_model"))
             outline = "\n".join(f"{page.title}: " + " ".join(word.text for word in request.words[:12])
@@ -862,17 +911,9 @@ class Workspace(QDialog):
                     continue
                 if stop.is_set():
                     break
-                page.masks = result["masks"]
-                page.answer_only = True
-                page.corrections, page.pearls = result["corrections"], result["pearls"]
-                page.answers = multiple_choice_extras(result)
-                page.excluded.clear()
-                page.approved = {i for i, note in enumerate(page.corrections + page.pearls + page.answers)
-                                 if i >= len(page.corrections) + len(page.pearls)
-                                 or config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
-                page.ai_complete = True
+                mw.taskman.run_on_main(lambda page=page, result=result: show_completed(page, result))
                 completed += 1
-                empty += not page.masks
+                empty += not result["masks"]
             message = f"Analyzed {completed} of {len(pages)} pages. {empty} had no useful masks."
             if failures:
                 message += f" {len(failures)} failed and can be retried. First error on {failures[0]}"
@@ -896,8 +937,10 @@ class Workspace(QDialog):
             if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}{batch} "
                        f"Retries per failed page: {retries}.",
                        parent=self, defaultno=True):
+                nonlocal follow_page
+                follow_page = self.current()
                 self.work(lambda stop: run_ai(stop, requests, failures), self.status.setText,
-                          "Building visual clozes with AI…")
+                          "Building visual clozes with AI…", live_preview=True)
 
         self.work(run_ocr, after_ocr, "Running local OCR…")
 
@@ -941,17 +984,34 @@ class Workspace(QDialog):
 
         self.work(run, finish, "Finding slide boundaries…")
 
-    def work(self, task, finish, message):
+    def work(self, task, finish, message, *, live_preview=False):
         if self.stop:
             return
         stop = self.stop = Cancellation()
+        self.live_preview = live_preview
         for control in [*self.controls, self.checklist, self.thumbnails]:
             control.setEnabled(False)
+        if live_preview:
+            self.thumbnails.blockSignals(True)
+            for row in range(self.thumbnails.count()):
+                item = self.thumbnails.item(row)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+            self.thumbnails.blockSignals(False)
+            self.thumbnails.setEnabled(True)
+            self.page_jump.setEnabled(True)
         self.cancel_button.setEnabled(True)
         self.status.setText(message)
 
         def done(future):
             self.stop = None
+            self.live_preview = False
+            if live_preview:
+                self.thumbnails.blockSignals(True)
+                for row, page in enumerate(self.pages):
+                    if self.is_selectable(page):
+                        item = self.thumbnails.item(row)
+                        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                self.thumbnails.blockSignals(False)
             self.cancel_button.setEnabled(False)
             for control in [*self.controls, self.checklist, self.thumbnails]:
                 control.setEnabled(True)
