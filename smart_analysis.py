@@ -72,8 +72,16 @@ sections. Skip material with no clear cue-answer pair. Return no masks if
 nothing on this page makes a useful visual cloze."""
 
 
-AI_PAGE_RETRY_DELAYS = (1, 2, 4, 8, 16)
+DEFAULT_AI_PAGE_RETRIES = 5
+MAX_AI_PAGE_RETRIES = 10
 MAX_BATCH_PAGES = 1000
+
+
+def configured_page_retries(config):
+    count = config.get("smart_page_retries", DEFAULT_AI_PAGE_RETRIES)
+    if type(count) is int and 0 <= count <= MAX_AI_PAGE_RETRIES:
+        return count
+    return DEFAULT_AI_PAGE_RETRIES
 
 
 def configured_batch_pages(config):
@@ -111,9 +119,9 @@ def multiple_choice_extras(result):
     return [note for note in result["extra"] if groups.get(note["mask_id"], "").startswith("mcq-")]
 
 
-def retry_page_analysis(analyze, cancelled, on_retry):
+def retry_page_analysis(analyze, cancelled, on_retry, *, retries=DEFAULT_AI_PAGE_RETRIES):
     """Retry a failed page independently and keep account-level errors fatal."""
-    for attempt in range(len(AI_PAGE_RETRY_DELAYS) + 1):
+    for attempt in range(retries + 1):
         if cancelled.is_set():
             raise ValueError("Analysis cancelled.")
         try:
@@ -121,10 +129,10 @@ def retry_page_analysis(analyze, cancelled, on_retry):
         except (ValueError, OSError) as error:
             if isinstance(error, ProviderError) and not error.retry_inference:
                 raise
-            if attempt == len(AI_PAGE_RETRY_DELAYS):
+            if attempt == retries:
                 raise ValueError(f"Failed after {attempt + 1} attempts. {error}") from error
-            delay = AI_PAGE_RETRY_DELAYS[attempt]
-            on_retry(attempt + 1, len(AI_PAGE_RETRY_DELAYS), delay)
+            delay = min(2 ** attempt, 16)
+            on_retry(attempt + 1, retries, delay)
             if cancelled.wait(delay):
                 raise ValueError("Analysis cancelled.") from None
 

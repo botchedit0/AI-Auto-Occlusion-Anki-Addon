@@ -9,6 +9,7 @@
     "box_padding": 4,
     "button_shortcut": "Ctrl+Shift+X",
     "smart_provider": "chatgpt",
+    "smart_page_retries": 5,
     "smart_batch_pages": 0,
     "smart_mcq_masks": 7,
     "smart_auto_corrections": false,

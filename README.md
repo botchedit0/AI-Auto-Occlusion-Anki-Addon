@@ -194,15 +194,17 @@ exclude them and uncheck masks or explanations in the page checklist to omit
 them. **Add selected pages to Final Review** collects checked pages from each
 batch while the workspace is open. Continue analyzing, then open **Final
 Review**, select a destination deck, and click **Ready/Finish** to create the
-notes. Anki creates one note per checked page with included masks. Card group
+notes. In Final Review, click **Manual review** to move, resize or add boxes. Use the
+checklist for individual masks and **Include this slide in the deck** to skip
+or restore a whole slide. Anki creates one note per checked page with included masks. Card group
 numbering starts separately for each page.
 
 
 Full PDF analysis sends one page per AI request and keeps completed drafts while
 the workspace stays open. **Settings → AI pages per batch** defaults to **Auto**,
 which processes all checked study pages. Set a smaller batch to review results
-sooner or shorten a run. Failed page requests can be retried up to five times
-before the workspace moves on. Account or quota failures pause the run. Run **Analyze with AI** again in Full PDF mode after a
+sooner or shorten a run. Failed page requests default to five retries before the workspace moves on.
+Use **AI retries per page** to choose zero to ten. Account or quota failures pause the run. Run **Analyze with AI** again in Full PDF mode after a
 provider interruption to continue with unfinished pages. To redo completed pages,
 use **Page actions → Reanalyze completed pages**. Provider usage limits still
 apply to the run.

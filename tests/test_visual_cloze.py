@@ -68,3 +68,16 @@ class VisualClozeTest(unittest.TestCase):
             analysis.retry_page_analysis(attempt, stop, unittest.mock.Mock())
         attempt.assert_called_once()
         stop.wait.assert_not_called()
+
+
+    def test_retry_setting_can_disable_or_extend_retries(self):
+        for configured in (0, 10):
+            with self.subTest(retries=configured):
+                stop = unittest.mock.Mock()
+                stop.is_set.return_value = False
+                stop.wait.return_value = False
+                attempt = unittest.mock.Mock(side_effect=TimeoutError("fixture"))
+                retries = analysis.configured_page_retries({"smart_page_retries": configured})
+                with self.assertRaisesRegex(ValueError, f"Failed after {retries + 1} attempts"):
+                    analysis.retry_page_analysis(attempt, stop, unittest.mock.Mock(), retries=retries)
+                self.assertEqual(attempt.call_count, configured + 1)

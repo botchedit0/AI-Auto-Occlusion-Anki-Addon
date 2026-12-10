@@ -5,8 +5,8 @@ from aqt import mw
 from aqt.qt import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit, QPushButton, QSpinBox
 from aqt.utils import showInfo, showWarning
 
-from .smart_analysis import (DEFAULT_MCQ_MASKS, MAX_BATCH_PAGES, MCQ_REGIONS,
-                             configured_batch_pages)
+from .smart_analysis import (DEFAULT_AI_PAGE_RETRIES, DEFAULT_MCQ_MASKS, MAX_AI_PAGE_RETRIES,
+                             MAX_BATCH_PAGES, MCQ_REGIONS, configured_batch_pages, configured_page_retries)
 from .smart_inference import models
 from .smart_session import Store, sign_in, sign_out
 
@@ -72,6 +72,12 @@ def show_settings(editor, cancel_account):
     batch_pages.setToolTip(batch_help.text())
     form.addRow("AI pages per batch", batch_pages)
     form.addRow(batch_help)
+    retries = QSpinBox(dialog)
+    retries.setRange(0, MAX_AI_PAGE_RETRIES)
+    retries.setSpecialValueText("Off")
+    retries.setValue(configured_page_retries(config))
+    retries.setToolTip("Retries after the initial attempt on a failed PDF page. More retries can take longer and use plan usage.")
+    form.addRow("AI retries per page", retries)
     instructions = QPlainTextEdit()
     instructions.setPlainText(config.get("smart_instructions", ""))
     form.addRow("Study preferences", instructions)
@@ -175,8 +181,9 @@ def show_settings(editor, cancel_account):
                            smart_auto_corrections=corrections.isChecked(),
                            smart_auto_pearls=pearls.isChecked(),
                            smart_mcq_masks=mcq_masks.currentData(),
-                           smart_batch_pages=batch_pages.value())
-        defaults = dict(smart_group_colors=True, smart_mcq_masks=DEFAULT_MCQ_MASKS, smart_batch_pages=0)
+                           smart_batch_pages=batch_pages.value(), smart_page_retries=retries.value())
+        defaults = dict(smart_group_colors=True, smart_mcq_masks=DEFAULT_MCQ_MASKS, smart_batch_pages=0,
+                        smart_page_retries=DEFAULT_AI_PAGE_RETRIES)
         if (not model.currentData()
                 and any(value != config.get(key, defaults.get(key, False)) for key, value in preferences.items())
                 and provider.currentData() == config.get("smart_provider", "chatgpt")

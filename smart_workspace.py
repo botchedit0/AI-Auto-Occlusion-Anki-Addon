@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from anki.stdmodels import StockNotetypeKind
 from aqt import gui_hooks, mw
 from aqt.qt import (
-    QAction, QApplication, QBuffer, QButtonGroup, QColor, QComboBox, QDialog,
+    QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QComboBox, QDialog,
     QFileDialog, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
@@ -19,8 +19,8 @@ from aqt.utils import askUser, showWarning
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
-from .smart_analysis import (analyze_visual_cloze, configured_batch_pages, multiple_choice_extras,
-                             retry_page_analysis, words_from_tsv)
+from .smart_analysis import (analyze_visual_cloze, configured_batch_pages, configured_page_retries,
+                             multiple_choice_extras, retry_page_analysis, words_from_tsv)
 from .smart_edits import apply_edits
 from .smart_inference import infer, validate_model
 from .smart_provider import AnalysisRequest
@@ -219,20 +219,69 @@ class PagePreview(QLabel):
     def __init__(self, workspace):
         super().__init__()
         self.workspace = workspace
-        self.start = None
+        self.drag = None
+        self.selected_mask = None
+
+    def mask_rect(self, mask):
+        x, y, w, h = mask["box"]
+        return QRectF(x * self.width(), y * self.height(), w * self.width(), h * self.height())
+
+    def handle_rect(self, box):
+        corner = box.bottomRight()
+        return QRectF(corner.x() - 9, corner.y() - 9, 9, 9)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.workspace.mode.checkedId() == 0:
-            self.start = event.position()
+        workspace = self.workspace
+        page = workspace.current()
+        if event.button() != Qt.MouseButton.LeftButton or not page or not workspace.can_edit_masks(page):
+            return
+        point = event.position()
+        if workspace.reviewing:
+            selected = self.selected_mask
+            if selected and self.handle_rect(self.mask_rect(selected)).contains(point):
+                self.drag = (page, point, selected, self.mask_rect(selected), True)
+                return
+            for mask in reversed(page.masks):
+                rect = self.mask_rect(mask)
+                if rect.contains(point):
+                    self.drag = (page, point, mask, rect, self.handle_rect(rect).contains(point))
+                    workspace.select_mask(mask)
+                    return
+            workspace.select_mask(None)
+        self.drag = (page, point, None, QRectF(), False)
+
+    def mouseMoveEvent(self, event):
+        if self.drag and self.drag[2] is not None:
+            self.update_mask(event.position())
+
+    def update_mask(self, point):
+        page, start, mask, original, resizing = self.drag
+        if self.workspace.current() is not page or not self.workspace.can_edit_masks(page):
+            return
+        dx, dy = point.x() - start.x(), point.y() - start.y()
+        x, y, w, h = original.x(), original.y(), original.width(), original.height()
+        if resizing:
+            w = min(self.width() - x, max(min(5, self.width() - x), w + dx))
+            h = min(self.height() - y, max(min(5, self.height() - y), h + dy))
+        else:
+            x = min(self.width() - w, max(0, x + dx))
+            y = min(self.height() - h, max(0, y + dy))
+        mask["box"] = [x / self.width(), y / self.height(), w / self.width(), h / self.height()]
+        self.workspace.draw_preview(page)
 
     def mouseReleaseEvent(self, event):
-        if self.start is None:
+        if self.drag is None or event.button() != Qt.MouseButton.LeftButton:
             return
-        box = QRectF(self.start, event.position()).normalized().intersected(QRectF(self.rect()))
-        self.start = None
-        if box.width() >= 5 and box.height() >= 5:
-            self.workspace.add_mask([box.x() / self.width(), box.y() / self.height(),
-                                     box.width() / self.width(), box.height() / self.height()])
+        page, start, mask, _, _ = self.drag
+        if self.workspace.current() is page and self.workspace.can_edit_masks(page):
+            if mask is not None:
+                self.update_mask(event.position())
+            else:
+                box = QRectF(start, event.position()).normalized().intersected(QRectF(self.rect()))
+                if box.width() >= 5 and box.height() >= 5:
+                    self.workspace.add_mask([box.x() / self.width(), box.y() / self.height(),
+                                             box.width() / self.width(), box.height() / self.height()])
+        self.drag = None
 
 
 class Workspace(QDialog):
@@ -347,11 +396,19 @@ class Workspace(QDialog):
         content.addWidget(scroll)
         sidebar = QVBoxLayout()
         sidebar.setContentsMargins(8, 0, 0, 0)
+        self.manual_review = self.control("Manual review", self.toggle_manual_review)
+        self.manual_review.setCheckable(True)
+        sidebar.addWidget(self.manual_review)
+        self.include_slide = QCheckBox("Include this slide in the deck")
+        self.include_slide.toggled.connect(self.set_current_page_included)
+        self.controls.append(self.include_slide)
+        sidebar.addWidget(self.include_slide)
         sidebar.addWidget(self.label("Masks and Back Extra", "section"))
         self.checklist = QListWidget()
         self.checklist.setAccessibleName("Masks and Back Extra")
         self.checklist.setWordWrap(True)
         self.checklist.itemChanged.connect(self.selection_changed)
+        self.checklist.currentItemChanged.connect(self.highlight_mask)
         sidebar.addWidget(self.checklist)
         review = QWidget()
         review.setLayout(sidebar)
@@ -417,6 +474,9 @@ class Workspace(QDialog):
         self.study_goal.setCurrentIndex(0)
 
     def page_changed(self, row):
+        self.manual_review.setChecked(False)
+        self.preview.drag = None
+        self.preview.selected_mask = None
         self.page_jump.blockSignals(True)
         self.page_jump.setCurrentIndex(row)
         self.page_jump.blockSignals(False)
@@ -457,6 +517,8 @@ class Workspace(QDialog):
             widget.setVisible(not reviewing)
         self.deck_row.setVisible(reviewing)
         self.finish_button.setVisible(reviewing)
+        self.manual_review.setVisible(reviewing)
+        self.include_slide.setVisible(reviewing)
         ready = not self.stop and bool(self.ready_pages())
         self.stage_button.setEnabled(not reviewing and ready)
         self.finish_button.setEnabled(reviewing and ready and self.deck_picker.currentData() is not None)
@@ -464,6 +526,12 @@ class Workspace(QDialog):
         self.review_button.setText("Back to Analysis" if reviewing else f"Final Review ({queued})")
         self.review_button.setEnabled(not self.stop and (reviewing or queued > 0))
         page = self.current()
+        review_editable = reviewing and page is not None and not page.saved and not self.stop
+        self.manual_review.setEnabled(review_editable)
+        self.include_slide.setEnabled(review_editable)
+        self.include_slide.blockSignals(True)
+        self.include_slide.setChecked(bool(review_editable and self.is_included(self.thumbnails.currentRow())))
+        self.include_slide.blockSignals(False)
         editable = not reviewing and page is not None and self.is_selectable(page) and not self.stop
         self.prepare_button.setText(("Draw masks", "Run OCR", "Analyze with AI")[self.mode.checkedId()])
         self.prepare_button.setEnabled(bool(editable or (not reviewing and not self.stop
@@ -591,14 +659,61 @@ class Workspace(QDialog):
             return
         self.populate([Page("Image", image)])
 
+    def set_current_page_included(self, checked):
+        item = self.thumbnails.currentItem()
+        if item and self.reviewing:
+            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+    def can_edit_masks(self, page):
+        active = self.manual_review.isChecked() if self.reviewing else self.mode.checkedId() == 0
+        return active and not self.stop and self.is_selectable(page)
+
+    def toggle_manual_review(self):
+        self.preview.drag = None
+        page = self.current()
+        if page:
+            self.draw_preview(page)
+        if self.manual_review.isChecked():
+            self.status.setText("Click a box to select it, drag to move, or drag its bottom-right handle to resize. "
+                                "Drag on empty space to draw a new box.")
+
+    def select_mask(self, mask):
+        self.preview.selected_mask = mask
+        for index in range(self.checklist.count()):
+            item = self.checklist.item(index)
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if mask is not None and data[0] == "mask" and data[1] == mask["id"]:
+                self.checklist.setCurrentItem(item)
+                break
+        else:
+            self.checklist.setCurrentRow(-1)
+        self.draw_preview(self.current())
+
+    def highlight_mask(self, item, _previous):
+        page = self.current()
+        if not page:
+            return
+        kind, key = item.data(Qt.ItemDataRole.UserRole) if item else (None, None)
+        self.preview.selected_mask = next((mask for mask in page.masks
+                                          if kind == "mask" and mask["id"] == key), None)
+        if self.manual_review.isChecked():
+            self.draw_preview(page)
+
     def add_mask(self, box):
         page = self.current()
-        if not page or not self.is_selectable(page) or self.stop or self.reviewing:
+        if not page or not self.can_edit_masks(page):
             return
-        self.mask_serial = getattr(self, "mask_serial", 0) + 1
-        key = f"manual-{self.mask_serial}"
+        used = {value for mask in page.masks for value in (mask["id"], mask["group"])}
+        self.mask_serial = getattr(self, "mask_serial", 0)
+        while True:
+            self.mask_serial += 1
+            key = f"manual-{self.mask_serial}"
+            if key not in used:
+                break
         page.masks.append(dict(id=key, group=key, locked=False, box=box))
         self.refresh()
+        if self.reviewing:
+            self.select_mask(page.masks[-1])
         self.update_actions()
 
     def draw_preview(self, page):
@@ -618,6 +733,14 @@ class Workspace(QDialog):
             painter.setPen(QPen(QColor("#24152b")))
             painter.drawRect(rect)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
+        selected = self.preview.selected_mask
+        if selected and self.reviewing and self.manual_review.isChecked():
+            x, y, w, h = selected["box"]
+            outline = QRectF(x * pixmap.width(), y * pixmap.height(), w * pixmap.width(), h * pixmap.height())
+            painter.setPen(QPen(QColor("#ffffff"), 2))
+            painter.drawRect(outline)
+            painter.fillRect(self.preview.handle_rect(outline), QColor("#1b1120"))
+            painter.drawRect(self.preview.handle_rect(outline))
         painter.end()
         self.preview.setPixmap(pixmap)
         self.preview.setFixedSize(pixmap.size())
@@ -682,6 +805,7 @@ class Workspace(QDialog):
             pages = remaining
         full_pdf_ai = ai and bool(self.scope.currentIndex())
         custom_batch = configured_batch_pages(config)
+        retries = configured_page_retries(config)
         deferred = 0
         if full_pdf_ai and custom_batch:
             deferred = max(0, len(pages) - custom_batch)
@@ -728,6 +852,7 @@ class Workspace(QDialog):
                         stop,
                         lambda retry, total, delay: progress(
                             f"Retrying {page.title} · retry {retry} of {total} in {delay}s"),
+                        retries=retries,
                     )
                 except ProviderError as error:
                     return (f"Stopped at {page.title} after analyzing {completed} of {len(requests)} pages. "
@@ -769,7 +894,7 @@ class Workspace(QDialog):
                 page.masks for page, _ in requests) else ""
             batch = f" This run leaves {deferred} selected page(s) for later." if deferred else ""
             if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}{batch} "
-                       "Failed page requests may be retried up to five times.",
+                       f"Retries per failed page: {retries}.",
                        parent=self, defaultno=True):
                 self.work(lambda stop: run_ai(stop, requests, failures), self.status.setText,
                           "Building visual clozes with AI…")
