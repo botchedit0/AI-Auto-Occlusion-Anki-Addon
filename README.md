@@ -226,3 +226,9 @@ Enter space-separated tags for every imported card or use page rules such as
 notes in selected deck** applies tags to notes already in that deck. After
 **Ready/Finish**, Anki opens the destination deck. If its new-card limit leaves
 no new cards available, you can choose to increase today’s limit.
+
+
+In Final Review, **Manual review** enables Anki-style rectangle shortcuts.
+Shift-click adds or removes a box from the selection. Use **G** to group, **U**
+to ungroup, and **C** to change the fill of selected boxes. **?** opens the full
+shortcut list, including alignment, zoom, duplicate, and undo or redo.

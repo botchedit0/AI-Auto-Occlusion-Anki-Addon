@@ -55,13 +55,13 @@ class ReviewMaskColors(HTMLParser):
         if not {"cloze", "cloze-highlight"}.intersection((attrs.get("class") or "").split()):
             return
         color = attrs.get("data-fill") or ""
-        if re.fullmatch(r"hsl\(\d{1,3},85%,66%\)", color) and attrs.get("data-shape") == "rect":
+        if re.fullmatch(r"hsl\(\d{1,3},85%,66%\)|rgb\(\d{1,3},\d{1,3},\d{1,3}\)", color) and attrs.get("data-shape") == "rect":
             self.colors.add(color)
 
 
 def card_html(source, card, kind):
     """Desktop reviewer and Browser preview receive only the matching explanation."""
-    if ",85%,66%)" in source:
+    if ",85%,66%)" in source or "rgb(" in source:
         masks = ReviewMaskColors()
         masks.feed(source)
         if len(masks.colors) == 1:

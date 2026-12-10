@@ -38,6 +38,12 @@ class CardExtrasTest(unittest.TestCase):
         self.assertIn("--active-shape-color:hsl(180,85%,66%)",
                       extras.card_html(inactive + active, card, "reviewQuestion"))
 
+    def test_custom_review_fill_keeps_a_valid_css_color(self):
+        card = SimpleNamespace(ord=0)
+        active = '<span class="cloze" data-shape="rect" data-fill="rgb(27,123,250)"></span>'
+        self.assertIn("--active-shape-color:rgb(27,123,250)",
+                      extras.card_html(active, card, "reviewQuestion"))
+
     def test_targets_checked_after_edits(self):
         before = [dict(id="answer", group="motor",locked=False,box=[0,0,.1,.1])]
         label = dict(topic="Motor function",mask_id="answer")

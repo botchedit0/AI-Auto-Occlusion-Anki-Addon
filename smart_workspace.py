@@ -2,18 +2,19 @@
 import html
 import json
 import re
-from uuid import uuid4
 import shutil
 import subprocess
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from anki.stdmodels import StockNotetypeKind
 from aqt import gui_hooks, mw
 from aqt.qt import (
-    QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QComboBox, QDialog,
-    QFileDialog, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QLabel, QLineEdit,
+    QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QColorDialog, QComboBox, QDialog,
+    QFileDialog, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QKeySequence, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPlainTextEdit, QPen, QPixmap,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
@@ -141,6 +142,8 @@ class Page:
     answer_only: bool = False
     ai_complete: bool = False
     order: tuple[int, ...] = ()
+    undo_masks: list = field(default_factory=list)
+    redo_masks: list = field(default_factory=list)
 
 
 def ocr_page(page, config, *, include_image=True):
@@ -189,7 +192,14 @@ def native_fields(page, config):
         card = groups[mask["group"]]
         positions = ":".join(f"{key}={value:.6f}" for key, value in
                              zip(("left", "top", "width", "height"), mask["box"]))
-        fill = f":fill=hsl({round(((card - 1) * 137.508 + 42) % 360)},85%,66%)" if config.get("smart_group_colors", True) else ""
+        color = mask.get("fill")
+        if color and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            color = "rgb(" + ",".join(str(int(color[i:i+2], 16)) for i in (1, 3, 5)) + ")"
+        else:
+            color = None
+        if not color and config.get("smart_group_colors", True):
+            color = f"hsl({round(((card - 1) * 137.508 + 42) % 360)},85%,66%)"
+        fill = f":fill={color}" if color else ""
         # In AI mode, other answer groups stay visible as part of the cue.
         hide_other_groups = "" if page.answer_only else ":oi=1"
         clozes.append(f"{{{{c{card}::image-occlusion:rect:{positions}{hide_other_groups}{fill}}}}}")
@@ -245,6 +255,18 @@ class PagePreview(QLabel):
         self.workspace = workspace
         self.drag = None
         self.selected_mask = None
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.tool = "select"
+        self.zoom = 1.0
+        self.translucent = False
+        self.drag_recorded = False
+        self.drag_positions = []
+
+    def keyPressEvent(self, event):
+        if self.workspace.manual_shortcut(event):
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def mask_rect(self, mask):
         x, y, w, h = mask["box"]
@@ -259,13 +281,16 @@ class PagePreview(QLabel):
         page = workspace.current()
         if event.button() != Qt.MouseButton.LeftButton or not page or not workspace.can_edit_masks(page):
             return
+        self.setFocus()
+        self.drag_recorded = False
+        self.drag_positions = []
         point = event.position()
         if workspace.reviewing and event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             mask = next((mask for mask in reversed(page.masks) if self.mask_rect(mask).contains(point)), None)
             if mask is not None:
                 workspace.toggle_selected_mask(mask)
             return
-        if workspace.reviewing:
+        if workspace.reviewing and self.tool == "select":
             selected = self.selected_mask
             if selected and self.handle_rect(self.mask_rect(selected)).contains(point):
                 self.drag = (page, point, selected, self.mask_rect(selected), True)
@@ -273,8 +298,15 @@ class PagePreview(QLabel):
             for mask in reversed(page.masks):
                 rect = self.mask_rect(mask)
                 if rect.contains(point):
-                    self.drag = (page, point, mask, rect, self.handle_rect(rect).contains(point))
+                    resizing = self.handle_rect(rect).contains(point)
+                    self.drag = (page, point, mask, rect, resizing)
                     workspace.select_mask(mask)
+                    if not resizing:
+                        self.drag_positions = [(member, member["box"][:]) for member in page.masks
+                                               if member["group"] == mask["group"]]
+                        workspace.selected_masks.update(member["id"] for member, _ in self.drag_positions)
+                        workspace.update_group_actions()
+                        workspace.draw_preview(page)
                     return
             workspace.select_mask(None)
         self.drag = (page, point, None, QRectF(), False)
@@ -288,6 +320,20 @@ class PagePreview(QLabel):
         if self.workspace.current() is not page or not self.workspace.can_edit_masks(page):
             return
         dx, dy = point.x() - start.x(), point.y() - start.y()
+        if self.drag_positions:
+            dx /= self.width()
+            dy /= self.height()
+            positions = [box for _, box in self.drag_positions]
+            dx = min(1 - max(x+w for x, _, w, _ in positions), max(-min(box[0] for box in positions), dx))
+            dy = min(1 - max(y+h for _, y, _, h in positions), max(-min(box[1] for box in positions), dy))
+            if dx or dy or self.drag_recorded:
+                if not self.drag_recorded:
+                    self.workspace.record_mask_edit(page)
+                    self.drag_recorded = True
+                for member, (x, y, w, h) in self.drag_positions:
+                    member["box"] = [x+dx, y+dy, w, h]
+                self.workspace.draw_preview(page)
+            return
         x, y, w, h = original.x(), original.y(), original.width(), original.height()
         if resizing:
             w = min(self.width() - x, max(min(5, self.width() - x), w + dx))
@@ -295,7 +341,13 @@ class PagePreview(QLabel):
         else:
             x = min(self.width() - w, max(0, x + dx))
             y = min(self.height() - h, max(0, y + dy))
-        mask["box"] = [x / self.width(), y / self.height(), w / self.width(), h / self.height()]
+        box = [x / self.width(), y / self.height(), w / self.width(), h / self.height()]
+        if box == mask["box"]:
+            return
+        if not self.drag_recorded:
+            self.workspace.record_mask_edit(page)
+            self.drag_recorded = True
+        mask["box"] = box
         self.workspace.draw_preview(page)
 
     def mouseReleaseEvent(self, event):
@@ -452,6 +504,10 @@ class Workspace(QDialog):
         self.ungroup_button = self.control("Ungroup selected", lambda: self.regroup_masks(ungroup=True))
         group_actions.addWidget(self.group_button)
         group_actions.addWidget(self.ungroup_button)
+        self.color_button = self.control("Color (C)", self.change_mask_color)
+        group_actions.addWidget(self.color_button)
+        self.group_button.setText("Group (G)")
+        self.ungroup_button.setText("Ungroup (U)")
         self.group_controls = QWidget()
         self.group_controls.setLayout(group_actions)
         sidebar.addWidget(self.group_controls)
@@ -543,6 +599,7 @@ class Workspace(QDialog):
         self.manual_review.setChecked(False)
         self.preview.drag = None
         self.preview.selected_mask = None
+        self.preview.zoom = 1.0
         self.selected_masks.clear()
         self.page_jump.blockSignals(True)
         self.page_jump.setCurrentIndex(row)
@@ -757,8 +814,10 @@ class Workspace(QDialog):
         if page:
             self.draw_preview(page)
         if self.manual_review.isChecked():
-            self.status.setText("Click a box to select it, drag to move, or drag its bottom-right handle to resize. "
-                                "Shift-click boxes to select several. Drag on empty space to draw a new box.")
+            self.preview.tool = "select"
+            self.preview.setFocus()
+            self.status.setText("Shift-click to select boxes. G groups, U ungroups, C changes color. "
+                                "Press ? for shortcuts.")
 
     def toggle_selected_mask(self, mask):
         key = mask["id"]
@@ -773,29 +832,141 @@ class Workspace(QDialog):
         page = self.current()
         selected = [mask for mask in page.masks if mask["id"] in self.selected_masks] if page else []
         enabled = bool(page and self.reviewing and self.can_edit_masks(page))
+        self.color_button.setEnabled(enabled and bool(selected))
         self.group_button.setEnabled(enabled and len({mask["group"] for mask in selected}) > 1)
         self.ungroup_button.setEnabled(enabled and any(
             sum(other["group"] == mask["group"] for other in page.masks) > 1 for mask in selected))
+
+    def record_mask_edit(self, page):
+        page.undo_masks.append((deepcopy(page.masks), page.excluded.copy()))
+        page.redo_masks.clear()
+
+    def finish_mask_edit(self):
+        self.refresh()
+        self.update_actions()
+        self.preview.setFocus()
+
+    def mask_history(self, *, redo):
+        page = self.current()
+        source, target = (page.redo_masks, page.undo_masks) if redo else (page.undo_masks, page.redo_masks)
+        if source:
+            target.append((page.masks, page.excluded))
+            page.masks, page.excluded = source.pop()
+            self.preview.selected_mask = None
+            self.finish_mask_edit()
 
     def regroup_masks(self, *, ungroup):
         page = self.current()
         if not page or not self.reviewing or not self.can_edit_masks(page):
             return
         selected = [mask for mask in page.masks if mask["id"] in self.selected_masks]
-        if not selected:
-            return
-        if ungroup:
-            shared = {mask["group"] for mask in selected if sum(
-                other["group"] == mask["group"] for other in page.masks) > 1}
-            for mask in selected:
-                if mask["group"] in shared:
+        if ungroup and self.ungroup_button.isEnabled():
+            self.record_mask_edit(page)
+            groups = {mask["group"] for mask in selected}
+            for mask in page.masks:
+                if mask["group"] in groups:
                     mask["group"] = "manual-" + uuid4().hex
-        elif len({mask["group"] for mask in selected}) > 1:
+        elif not ungroup and self.group_button.isEnabled():
+            self.record_mask_edit(page)
             group = "manual-" + uuid4().hex
             for mask in selected:
                 mask["group"] = group
-        self.refresh()
-        self.update_group_actions()
+        else:
+            return
+        self.finish_mask_edit()
+
+    def change_mask_color(self):
+        page = self.current()
+        if not page or not self.color_button.isEnabled():
+            return
+        selected = [mask for mask in page.masks if mask["id"] in self.selected_masks]
+        color = QColorDialog.getColor(QColor(selected[0].get("fill", "#ffd14b")), self, "Mask color")
+        if color.isValid():
+            self.record_mask_edit(page)
+            for mask in selected:
+                mask["fill"] = color.name()
+            self.thumbnails.currentItem().setIcon(self.page_thumbnail(page))
+            self.finish_mask_edit()
+        else:
+            self.preview.setFocus()
+
+    def align_selected_masks(self, page, key):
+        boxes = [mask["box"] for mask in page.masks if mask["id"] in self.selected_masks]
+        if len(boxes) < 2:
+            return
+        axis = 0 if key in "lhr" else 1
+        start = min(box[axis] for box in boxes)
+        end = max(box[axis] + box[axis+2] for box in boxes)
+        self.record_mask_edit(page)
+        for box in boxes:
+            size = box[axis+2]
+            if key in "lt":
+                box[axis] = start
+            elif key in "rb":
+                box[axis] = end - size
+            else:
+                box[axis] = (start + end - size) / 2
+        self.finish_mask_edit()
+
+    def manual_shortcut(self, event):
+        page = self.current()
+        if not self.reviewing or not page or not self.can_edit_masks(page):
+            return False
+        key = event.text().lower()
+        if event.matches(QKeySequence.StandardKey.Undo):
+            self.mask_history(redo=False)
+        elif event.matches(QKeySequence.StandardKey.Redo) or (
+                event.key() == Qt.Key.Key_Y and event.modifiers() == Qt.KeyboardModifier.ControlModifier):
+            self.mask_history(redo=True)
+        elif key == "?" and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            showInfo("Shift-click adds or removes a box from the selection.<br>"
+                     "S Select · R Rectangle · A Select all · G Group · U Ungroup<br>"
+                     "C Color · D Duplicate · Delete or Backspace Remove · L Translucency<br>"
+                     "[ / ] Zoom · F Reset zoom · Undo and Redo use your system shortcuts.<br>"
+                     "Align with Shift+L/H/R horizontally or Shift+T/V/B vertically.", parent=self)
+        elif event.modifiers() == Qt.KeyboardModifier.ShiftModifier and key in ("l", "h", "r", "t", "v", "b"):
+            self.align_selected_masks(page, key)
+        elif event.modifiers() != Qt.KeyboardModifier.NoModifier:
+            return False
+        elif key in ("g", "u"):
+            self.regroup_masks(ungroup=key == "u")
+        elif key == "c":
+            self.change_mask_color()
+        elif key in ("s", "r"):
+            self.preview.tool = "select" if key == "s" else "rectangle"
+            self.status.setText("Select or move boxes." if key == "s" else "Drag to draw a new rectangle.")
+        elif key == "a":
+            self.selected_masks = {mask["id"] for mask in page.masks if mask["id"] not in page.excluded}
+            self.update_group_actions()
+            self.draw_preview(page)
+        elif key == "l":
+            self.preview.translucent = not self.preview.translucent
+            self.draw_preview(page)
+        elif key in ("[", "]", "f"):
+            multiplier = 1.25 if key == "]" else .8
+            self.preview.zoom = 1.0 if key == "f" else min(3, max(.4, self.preview.zoom * multiplier))
+            self.draw_preview(page)
+        elif key == "d" or event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            selected = [mask for mask in page.masks if mask["id"] in self.selected_masks
+                        and mask["id"] not in page.excluded]
+            if selected:
+                self.record_mask_edit(page)
+                if key == "d":
+                    copies = {}
+                    for mask in selected:
+                        group = copies.setdefault(mask["group"], "manual-" + uuid4().hex)
+                        x, y, w, h = mask["box"]
+                        page.masks.append(dict(mask, id="manual-" + uuid4().hex, group=group,
+                                               box=[min(1 - w, x + .02), min(1 - h, y + .02), w, h]))
+                    self.selected_masks = {mask["id"] for mask in page.masks[-len(selected):]}
+                else:
+                    page.excluded.update(mask["id"] for mask in selected)
+                    self.selected_masks.clear()
+                self.preview.selected_mask = None
+                self.finish_mask_edit()
+        else:
+            return False
+        return True
 
     def select_mask(self, mask):
         self.selected_masks = {mask["id"]} if mask else set()
@@ -832,6 +1003,7 @@ class Workspace(QDialog):
             key = f"manual-{self.mask_serial}"
             if key not in used:
                 break
+        self.record_mask_edit(page)
         page.masks.append(dict(id=key, group=key, locked=False, box=box))
         self.refresh()
         if self.reviewing:
@@ -846,7 +1018,8 @@ class Workspace(QDialog):
             Qt.TransformationMode.SmoothTransformation)))
 
     def draw_preview(self, page):
-        pixmap = self.render_preview(page, QSize(650, 660))
+        zoom = self.preview.zoom if self.reviewing else 1.0
+        pixmap = self.render_preview(page, QSize(round(650 * zoom), round(660 * zoom)))
         self.preview.setPixmap(pixmap)
         self.preview.setFixedSize(pixmap.size())
 
@@ -864,6 +1037,11 @@ class Workspace(QDialog):
             color = QColor.fromHsl(hue, 215, 170, 80 if mask["id"] in page.excluded else 200)
             if not group_colors:
                 color = QColor(255, 209, 75, color.alpha())
+            if mask.get("fill"):
+                color = QColor(mask["fill"])
+                color.setAlpha(80 if mask["id"] in page.excluded else 200)
+            if show_numbers and self.reviewing and self.preview.translucent:
+                color.setAlpha(min(color.alpha(), 55))
             x, y, w, h = mask["box"]
             rect = QRectF(x * pixmap.width(), y * pixmap.height(), w * pixmap.width(), h * pixmap.height())
             painter.fillRect(rect, color)
@@ -977,6 +1155,8 @@ class Workspace(QDialog):
         def show_completed(page, result):
             nonlocal follow_page, following
             page.masks = result["masks"]
+            page.undo_masks.clear()
+            page.redo_masks.clear()
             page.answer_only = True
             page.corrections, page.pearls = result["corrections"], result["pearls"]
             page.answers = multiple_choice_extras(result)
