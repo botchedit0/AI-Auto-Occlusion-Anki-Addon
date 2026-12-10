@@ -210,3 +210,10 @@ reached the retry limit. Final Review uses PDF page order. Account or quota fail
 provider interruption to continue with unfinished pages. To redo completed pages,
 use **Page actions → Reanalyze completed pages**. Provider usage limits still
 apply to the run.
+
+
+While analyzing, use **Run in background** to return to Anki and study. Reopen
+**Tools → Smart Image Occlusion** to inspect the same run. Background runs
+show a notice when they finish or need attention. **Stop here** stops the
+current run and moves completed, checked slides with masks into Final Review.
+Click **Ready/Finish** there when you want to create the notes.

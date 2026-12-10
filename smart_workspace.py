@@ -15,7 +15,7 @@ from aqt.qt import (
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
-from aqt.utils import askUser, showInfo, showWarning
+from aqt.utils import askUser, showInfo, showWarning, tooltip
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
@@ -28,6 +28,7 @@ from .smart_session import Cancellation, ProviderError, Store
 from .smart_settings import settings, show_settings
 
 NOTE_TYPE = "Smart Image Occlusion"
+_workspace = None
 
 
 WORKSPACE_STYLE = """
@@ -286,9 +287,10 @@ class PagePreview(QLabel):
 
 
 class Workspace(QDialog):
-    def __init__(self, editor=None):
-        super().__init__(editor.widget if editor else mw)
-        self.editor = editor
+    def __init__(self):
+        super().__init__(mw)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.stop_at_results = False
         self.col = mw.col
         self.pages = []
         self.review_queue = []
@@ -426,6 +428,14 @@ class Workspace(QDialog):
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_work)
         actions.addWidget(self.cancel_button)
+        self.stop_here_button = QPushButton("Stop here")
+        self.stop_here_button.setEnabled(False)
+        self.stop_here_button.clicked.connect(self.stop_here)
+        actions.addWidget(self.stop_here_button)
+        self.background_button = QPushButton("Run in background")
+        self.background_button.setVisible(False)
+        self.background_button.clicked.connect(self.hide)
+        actions.addWidget(self.background_button)
         self.report_button = self.control("Analysis report", self.show_analysis_report)
         actions.addWidget(self.report_button)
         actions.addStretch()
@@ -551,8 +561,9 @@ class Workspace(QDialog):
         self.remove_action.setVisible(reviewing)
         self.remove_action.setEnabled(reviewing and page is not None and not page.saved and not self.stop)
 
-    def stage_pages(self):
-        pages = self.ready_pages()
+    def stage_pages(self, *, pages=None):
+        if pages is None:
+            pages = self.ready_pages()
         self.review_queue.extend(pages)
         self.review_queue.sort(key=lambda page: page.order)
         staged = set(pages)
@@ -968,29 +979,39 @@ class Workspace(QDialog):
             self.analysis_report = report
             self.status.setText(summary + " Open Analysis report for page numbers.")
 
-        def after_ocr(result):
-            requests, failures = result
-            self.refresh()
-            if failures:
-                self.status.setText(f"OCR finished on {len(requests)} pages. First error on {failures[0]}")
-            if not ai or not requests:
-                return
-            provider_message = ("Send the selected images, OCR text and study instructions to ChatGPT? "
+        if ai:
+            provider_message = ("Allow ChatGPT to analyze the selected images with their OCR and study instructions? "
                                 "OpenAI may use credits if enabled in ChatGPT Settings → Usage."
                                 if provider == "chatgpt" else "Build answer-only masks with your local Ollama model?")
             replace = " This replaces the existing draft masks on each analyzed page." if any(
-                page.masks for page, _ in requests) else ""
+                page.masks for page in pages) else ""
             batch = f" This run leaves {deferred} selected page(s) for later." if deferred else ""
-            if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}{batch} "
-                       f"Retries per failed page: {retries}.",
-                       parent=self, defaultno=True):
-                nonlocal follow_page
-                follow_page = self.current()
-                self.analysis_report = ""
-                self.work(lambda stop: run_ai(stop, requests, failures), after_ai,
-                          "Building visual clozes with AI…", live_preview=True)
+            if not askUser(f"Analyze {len(pages)} page(s)? {provider_message}{replace}{batch} "
+                           f"Retries per failed page: {retries}.", parent=self, defaultno=True):
+                return
+            follow_page = self.current()
+            self.analysis_report = ""
 
-        self.work(run_ocr, after_ocr, "Running local OCR…")
+            def analyze_batch(stop):
+                requests, failures = run_ocr(stop)
+                if stop.is_set() or not requests:
+                    run_state = "Analysis cancelled." if stop.is_set() else "OCR could not prepare any selected pages."
+                    report = "<p>" + html.escape(run_state) + "</p>" + "<br>".join(
+                        html.escape(failure) for failure in failures)
+                    return run_state, report
+                return run_ai(stop, requests, failures)
+
+            self.work(analyze_batch, after_ai, "Running local OCR before AI analysis…",
+                      live_preview=True, stop_at_review=lambda: self.review_completed_pages(ai_only=True))
+        else:
+            def after_ocr(result):
+                requests, failures = result
+                message = f"OCR finished on {len(requests)} pages."
+                if failures:
+                    message += f" First error on {failures[0]}"
+                self.status.setText(message)
+
+            self.work(run_ocr, after_ocr, "Running local OCR…", stop_at_review=self.review_completed_pages)
 
     def show_analysis_report(self):
         if self.analysis_report:
@@ -1036,11 +1057,12 @@ class Workspace(QDialog):
 
         self.work(run, finish, "Finding slide boundaries…")
 
-    def work(self, task, finish, message, *, live_preview=False):
+    def work(self, task, finish, message, *, live_preview=False, stop_at_review=None):
         if self.stop:
             return
         stop = self.stop = Cancellation()
         self.live_preview = live_preview
+        self.stop_at_results = False
         for control in [*self.controls, self.checklist, self.thumbnails]:
             control.setEnabled(False)
         if live_preview:
@@ -1052,6 +1074,8 @@ class Workspace(QDialog):
             self.thumbnails.setEnabled(True)
             self.page_jump.setEnabled(True)
         self.cancel_button.setEnabled(True)
+        self.stop_here_button.setEnabled(stop_at_review is not None)
+        self.background_button.setVisible(stop_at_review is not None)
         self.status.setText(message)
 
         def done(future):
@@ -1065,6 +1089,8 @@ class Workspace(QDialog):
                         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 self.thumbnails.blockSignals(False)
             self.cancel_button.setEnabled(False)
+            self.stop_here_button.setEnabled(False)
+            self.background_button.hide()
             for control in [*self.controls, self.checklist, self.thumbnails]:
                 control.setEnabled(True)
             try:
@@ -1074,18 +1100,52 @@ class Workspace(QDialog):
                     finish(result)
             except Exception as error:
                 self.status.setText("Work cancelled." if stop.is_set() else str(error))
+            if self.stop_at_results and stop_at_review is not None:
+                stop_at_review()
+            elif stop_at_review is not None and not stop.is_set() and not self.isActiveWindow():
+                tooltip(html.escape(self.status.text()) + "<br>Open Smart Image Occlusion for results.",
+                        parent=mw, period=7000)
             self.refresh()
             self.update_actions()
 
         mw.taskman.run_in_background(lambda: task(stop), done, uses_collection=False)
 
+    def stop_here(self):
+        if self.stop and self.stop_here_button.isEnabled():
+            self.stop_at_results = True
+            self.stop_here_button.setEnabled(False)
+            self.cancel_button.setEnabled(False)
+            self.status.setText("Stopping and keeping completed slides…")
+            self.stop.set()
+
+    def review_completed_pages(self, *, ai_only=False):
+        pages = [page for page in self.ready_pages() if not ai_only or page.ai_complete]
+        if pages:
+            self.stage_pages(pages=pages)
+        if any(not page.saved for page in self.review_queue):
+            self.toggle_review()
+            self.status.setText("Stopped here. Review the completed slides before sending them to the deck.")
+        else:
+            self.status.setText("Stopped here. No completed slides with included masks are ready for Final Review.")
+
     def cancel_work(self):
         if self.stop:
+            self.stop_here_button.setEnabled(False)
             self.stop.set()
+
+    def closeEvent(self, event):
+        if self.stop:
+            # Ignoring the close event preserves the modeless dialog and its drafts.
+            event.ignore()
+            if self.background_button.isVisible():
+                self.hide()
+            return
+        super().closeEvent(event)
 
     def reject(self):
         if self.stop:
-            self.cancel_work()
+            if self.background_button.isVisible():
+                self.hide()
             return
         if self.confirm_discard():
             super().reject()
@@ -1177,11 +1237,26 @@ class Workspace(QDialog):
 
 
 def open_workspace(editor=None):
-    try:
-        note_type(mw.col)
-        Workspace(editor).exec()
-    except Exception as error:
-        showWarning(str(error))
+    global _workspace
+    if _workspace is None:
+        try:
+            note_type(mw.col)
+            _workspace = Workspace()
+            _workspace.finished.connect(clear_workspace)
+        except Exception as error:
+            showWarning(str(error))
+            return
+    if _workspace.isMinimized():
+        _workspace.showNormal()
+    else:
+        _workspace.show()
+    _workspace.raise_()
+    _workspace.activateWindow()
+
+
+def clear_workspace(_result):
+    global _workspace
+    _workspace = None
 
 
 def add_editor_button(buttons, editor):
