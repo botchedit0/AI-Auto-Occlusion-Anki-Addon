@@ -94,6 +94,10 @@ def show_settings(editor, cancel_account):
             widget.setVisible(chat)
         logout.setEnabled(connected)
         model.clear()
+        saved_model = config.get("smart_model")
+        if (saved_model and provider.currentData() == config.get("smart_provider", "chatgpt")
+                and (not chat or accounts.currentData() == config.get("smart_account"))):
+            model.addItem(saved_model, saved_model)
         refresh.setEnabled(connected or not chat)
         status.setText((credential_error or ("Connected" if connected else "Sign in to use your ChatGPT plan")) if chat
                        else "Discover installed models on 127.0.0.1:11434")
@@ -223,7 +227,5 @@ def show_settings(editor, cancel_account):
     buttons.rejected.connect(dialog.reject)
     dialog.finished.connect(lambda _: stop.set())
     reload_accounts(config.get("smart_account"))
-    if refresh.isEnabled() and config.get("smart_model"):
-        discover()
     dialog.resize(510, 350)
     dialog.exec()

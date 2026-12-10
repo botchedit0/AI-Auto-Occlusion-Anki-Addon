@@ -32,23 +32,27 @@ def build_injection_javascript(config):
     // NAMESPACE - Single global object for all addon state
     // =========================================================================
 
-    if (!window.AutoIOAddon) {{
-        window.AutoIOAddon = {{
-            observer: null,              // MutationObserver for initial button addition
-            resetIntercepted: false,     // Track if we've wrapped resetIOImage
-            ocrPending: false,           // Prevent concurrent OCR requests
-            config: {{
-                topPaddingPercent: 0.10, // Add 10% padding on top of detected boxes
-                ocrTimeout: 30000,       // 30 second timeout for OCR operations
-                debounceDelay: 100,      // Debounce delay for MutationObserver (ms)
-                resetDelay: 200,         // Delay after IO reset before re-adding button (ms)
-                shortcut: {json.dumps(config.get('button_shortcut', 'Ctrl+Shift+A'))},
-                verticalMergeFactor: {float(config.get('vertical_merge_factor', 0.8))}
-            }}
-        }};
+    if (window.AutoIOAddon) {{
+        window.AutoIOAddon.mount();
+        return;
     }}
 
+    window.AutoIOAddon = {{
+        resetIntercepted: false,     // Track if we've wrapped resetIOImage
+        ocrPending: false,           // Prevent concurrent OCR requests
+        config: {{
+            topPaddingPercent: 0.10, // Add 10% padding on top of detected boxes
+            ocrTimeout: 30000,       // 30 second timeout for OCR operations
+            resetDelay: 200,         // Delay after IO reset before re-adding button (ms)
+            shortcut: {json.dumps(config.get('button_shortcut', 'Ctrl+Shift+A'))},
+            verticalMergeFactor: {float(config.get('vertical_merge_factor', 0.8))}
+        }}
+    }};
+
     const addon = window.AutoIOAddon;
+    addon.mount = waitForIO;
+    let observer, mountDeadline, resetTimer;
+    let mountPending = false;
 
     try {{
         const storedFactor = localStorage.getItem('auto_io_vertical_merge_factor');
@@ -78,13 +82,14 @@ def build_injection_javascript(config):
         const originalReset = globalThis.resetIOImage;
         globalThis.resetIOImage = function(...args) {{
             // Call original function first
-            originalReset.apply(this, args);
-
-            // Re-add button after toolbar is rebuilt
-            console.log('[Auto-IO] IO editor reset detected, re-adding button');
-            setTimeout(() => {{
-                waitForIO();
-            }}, addon.config.resetDelay);
+            const result = originalReset.apply(this, args);
+            clearTimeout(resetTimer);
+            mountPending = true;
+            if (document.hasFocus() && !document.hidden) {{
+                // Re-add the controls once Anki has rebuilt the toolbar.
+                resetTimer = setTimeout(waitForIO, addon.config.resetDelay);
+            }}
+            return result;
         }};
 
         addon.resetIntercepted = true;
@@ -96,61 +101,44 @@ def build_injection_javascript(config):
     // INITIALIZATION - Wait for IO editor and add button
     // =========================================================================
 
+    function stopWatching() {{
+        observer?.disconnect();
+        observer = null;
+        clearTimeout(mountDeadline);
+        clearTimeout(resetTimer);
+    }}
+
     function waitForIO() {{
-        // Try to intercept reset function if not already done
+        stopWatching();
+        mountPending = true;
+        if (!document.hasFocus() || document.hidden) return;
+
         interceptReset();
-
-        function checkAndAddButton() {{
-            // If button already exists, clean up observer and exit
-            if (document.getElementById('auto-detect-btn')) {{
-                if (addon.observer) {{
-                    addon.observer.disconnect();
-                    addon.observer = null;
-                }}
-                return;
-            }}
-
-            // Check if all required IO components are available
-            const toolbar = document.querySelector('.top-tool-bar-container');
-            const canvas = globalThis.canvas;
-            const maskEditor = globalThis.maskEditor;
-
-            if (toolbar && canvas && maskEditor) {{
-                addButton();
-
-                // Clean up observer after successful button addition
-                if (addon.observer) {{
-                    addon.observer.disconnect();
-                    addon.observer = null;
-                }}
-            }}
+        function mountControls() {{
+            if (!document.querySelector('.top-tool-bar-container') ||
+                !globalThis.canvas || !globalThis.maskEditor) return;
+            addButton();
+            mountPending = false;
+            stopWatching();
         }}
 
-        // Try immediate addition first
-        checkAndAddButton();
-
-        // If button wasn't added, watch for DOM changes
-        if (!document.getElementById('auto-detect-btn') && !addon.observer) {{
-            let debounceTimeout;
-
-            addon.observer = new MutationObserver(() => {{
-                // Debounce: only check after DOM stops changing
-                clearTimeout(debounceTimeout);
-                debounceTimeout = setTimeout(checkAndAddButton, addon.config.debounceDelay);
-            }});
-
-            // Observe the image-occlusion container (Anki's actual DOM structure)
-            // Falls back to document.body if the container doesn't exist yet
-            const targetElement = document.querySelector('.image-occlusion')
-                || document.querySelector('.editor-main')
-                || document.body;
-            addon.observer.observe(targetElement, {{
-                childList: true,
-                subtree: true
-            }});
+        mountControls();
+        if (mountPending) {{
+            observer = new MutationObserver(mountControls);
+            observer.observe(document.body, {{childList: true, subtree: true}});
+            // A missing toolbar should never leave an observer running indefinitely.
+            mountDeadline = setTimeout(stopWatching, 1000);
         }}
     }}
 
+    window.addEventListener('blur', stopWatching);
+    window.addEventListener('focus', () => {{
+        if (mountPending) waitForIO();
+    }});
+    document.addEventListener('visibilitychange', () => {{
+        if (document.hidden) stopWatching();
+        else if (mountPending) waitForIO();
+    }});
 
     // =========================================================================
     // UI - Add auto-detect button to toolbar
@@ -480,18 +468,27 @@ def build_injection_javascript(config):
 
         mergeBtn.addEventListener('wheel', handleWheelAdjust, {{ passive: false }});
 
+        // The editor can replace its toolbar repeatedly within one webview.
+        addon.disposeToolbar?.();
+        const toolbarListeners = new AbortController();
+        addon.disposeToolbar = () => {{
+            toolbarListeners.abort();
+            clearTimeout(wheelTimer);
+            popover?.remove();
+        }};
+
         // Close on outside click or escape
         document.addEventListener('click', (e) => {{
             if (popover && popover.style.display === 'block' && !popover.contains(e.target) && e.target !== mergeBtn) {{
                 closePopover();
             }}
-        }});
+        }}, {{signal: toolbarListeners.signal}});
 
         document.addEventListener('keydown', (e) => {{
             if (e.key === 'Escape' && popover && popover.style.display === 'block') {{
                 closePopover();
             }}
-        }});
+        }}, {{signal: toolbarListeners.signal}});
 
         // Add to toolbar at the end
         window.SmartOcclusion?.addButtons(container);
@@ -540,9 +537,9 @@ def build_injection_javascript(config):
             && e.altKey === shortcut.alt
             && e.metaKey === shortcut.meta
             && e.key.toLowerCase() === shortcut.key) {{
-            e.preventDefault();
             const btn = document.getElementById('auto-detect-btn');
             if (btn && !btn.disabled) {{
+                e.preventDefault();
                 autoDetect();
             }}
         }}

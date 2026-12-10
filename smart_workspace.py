@@ -13,7 +13,7 @@ from uuid import uuid4
 from anki.stdmodels import StockNotetypeKind
 from aqt import gui_hooks, mw
 from aqt.qt import (
-    QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QColorDialog, QComboBox, QDialog,
+    QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QColorDialog, QComboBox, QDialog, QEvent,
     QFileDialog, QFrame, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QKeySequence, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPlainTextEdit, QPen, QPixmap, QPoint,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
@@ -399,6 +399,8 @@ class Workspace(QDialog):
         self.restore_normal_window = False
         self.live_preview = False
         self.stop = None
+        self.pending_thumbnails = set()
+        self.pending_refresh = False
         self.setWindowTitle("Smart Image Occlusion")
         self.resize(1100, 740)
         self.setAcceptDrops(True)
@@ -803,6 +805,8 @@ class Workspace(QDialog):
         return self.pages[row] if 0 <= row < len(self.pages) else None
 
     def populate(self, pages, row=0, *, included=None):
+        self.pending_thumbnails.clear()
+        self.pending_refresh = False
         self.thumbnails.blockSignals(True)
         self.page_jump.blockSignals(True)
         self.thumbnails.clear()
@@ -1127,6 +1131,31 @@ class Workspace(QDialog):
             self.thumbnails.iconSize(), Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation)))
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.flush_previews()
+
+    def flush_previews(self):
+        if not self.pending_thumbnails and not self.pending_refresh:
+            return
+        if not self.isVisible() or not self.isActiveWindow() or self.profile_closing:
+            return
+        if self.pending_thumbnails:
+            blocked = self.thumbnails.blockSignals(True)
+            try:
+                for row in sorted(self.pending_thumbnails):
+                    page = self.pages[row]
+                    item = self.thumbnails.item(row)
+                    item.setIcon(self.page_thumbnail(page))
+                    item.setText(f"{page.title} · Analyzed" if page.masks else f"{page.title} · No masks")
+                self.pending_thumbnails.clear()
+            finally:
+                self.thumbnails.blockSignals(blocked)
+        if self.pending_refresh:
+            self.pending_refresh = False
+            self.refresh()
+
     def draw_preview(self, page):
         if self.reviewing:
             width = 650
@@ -1292,20 +1321,19 @@ class Workspace(QDialog):
                              or config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
             page.ai_complete = True
             row = page_rows[page]
-            item = self.thumbnails.item(row)
-            self.thumbnails.blockSignals(True)
-            item.setIcon(self.page_thumbnail(page))
-            item.setText(f"{page.title} · Analyzed" if page.masks else f"{page.title} · No masks")
-            self.thumbnails.blockSignals(False)
-            if following and self.current() is follow_page:
+            self.pending_thumbnails.add(row)
+            active = self.isVisible() and self.isActiveWindow()
+            if active and following and self.current() is follow_page:
                 follow_page = page
                 if self.current() is not page:
                     self.thumbnails.setCurrentRow(row)
-                    return
+                else:
+                    self.pending_refresh = True
             else:
                 following = False
-            if self.current() is page:
-                self.refresh()
+                if self.current() is page:
+                    self.pending_refresh = True
+            self.flush_previews()
 
         page_rows = {page: row for row, page in enumerate(self.pages)}
         follow_page = None
@@ -1527,7 +1555,8 @@ class Workspace(QDialog):
             elif stop_at_review is not None and not stop.is_set() and not self.isActiveWindow():
                 tooltip(html.escape(self.status.text()) + "<br>Open Smart Image Occlusion for results.",
                         parent=mw, period=7000)
-            self.refresh()
+            self.pending_refresh = True
+            self.flush_previews()
             self.update_actions()
 
         mw.taskman.run_in_background(lambda: task(stop), done, uses_collection=False)
@@ -1738,15 +1767,4 @@ def close_profile_workspace():
         _workspace.shutdown_for_profile()
 
 
-def add_editor_button(buttons, editor):
-    if editor.addMode:
-        buttons.append(editor.addButton(None, "smart-image-workspace", open_workspace,
-                                       label="Smart Image Occlusion", disables=False))
-
-
-def install():
-    action = QAction("Smart Image Occlusion", mw)
-    action.triggered.connect(lambda: open_workspace())
-    mw.form.menuTools.addAction(action)
-    gui_hooks.editor_did_init_buttons.append(add_editor_button)
-    gui_hooks.profile_will_close.append(close_profile_workspace)
+gui_hooks.profile_will_close.append(close_profile_workspace)

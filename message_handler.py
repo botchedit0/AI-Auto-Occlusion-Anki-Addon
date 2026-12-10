@@ -12,11 +12,6 @@ except ImportError:
     def tooltip(msg, *args, **kwargs):
         pass
 
-try:
-    from .ocr_engine import perform_ocr
-except ImportError:
-    from ocr_engine import perform_ocr
-
 PREFIX_OCR = "autoDetectOCR:"
 PREFIX_DONE = "autoDetect:"
 
@@ -84,6 +79,8 @@ def handle_messages(handled, message, context):
 
 def _process_ocr(message, context):
     """Decode image, run OCR, filter collisions, send results back."""
+    from .ocr_engine import perform_ocr
+
     try:
         data = json.loads(message[len(PREFIX_OCR):])
         image_data = data.get('imageData', '')
