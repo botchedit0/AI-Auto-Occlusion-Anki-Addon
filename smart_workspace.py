@@ -240,6 +240,9 @@ class Workspace(QDialog):
         self.editor = editor
         self.col = mw.col
         self.pages = []
+        self.review_queue = []
+        self.analysis_view = None
+        self.review_excluded = set()
         self.stop = None
         self.setWindowTitle("Smart Image Occlusion")
         self.resize(1100, 740)
@@ -252,7 +255,7 @@ class Workspace(QDialog):
 
         header = QHBoxLayout()
         header.addWidget(self.label("Smart Image Occlusion", "title"), 1)
-        source = self.control("Add material", None)
+        self.source_button = source = self.control("Add material", None)
         source_menu = QMenu(source)
         for text, action in (("Open PDF…", self.load_pdf), ("Open image…", self.load_image),
                              ("Paste image", self.paste_image)):
@@ -275,7 +278,9 @@ class Workspace(QDialog):
         self.scope.addItems(["Slide by slide", "Full PDF"])
         self.scope.setToolTip("Prepare the current page or every checked page.")
         modes.addWidget(self.labeled("Analysis scope", self.scope))
-        layout.addLayout(modes)
+        self.mode_row = QWidget()
+        self.mode_row.setLayout(modes)
+        layout.addWidget(self.mode_row)
 
         prompt_row = QHBoxLayout()
         self.study_goal = QComboBox()
@@ -291,7 +296,18 @@ class Workspace(QDialog):
         self.prompt.textEdited.connect(self.edit_study_goal)
         prompt_row.addWidget(self.labeled("Study goal", self.study_goal))
         prompt_row.addWidget(self.labeled("Instructions", self.prompt), 1)
-        layout.addLayout(prompt_row)
+        self.prompt_row = QWidget()
+        self.prompt_row.setLayout(prompt_row)
+        layout.addWidget(self.prompt_row)
+
+        self.deck_picker = QComboBox()
+        current_deck = self.col.decks.current()["id"]
+        for deck in self.col.decks.all_names_and_ids(include_filtered=False):
+            self.deck_picker.addItem(deck.name, deck.id)
+        self.deck_picker.setCurrentIndex(max(0, self.deck_picker.findData(current_deck)))
+        self.deck_row = self.labeled("Send to deck", self.deck_picker)
+        self.deck_row.hide()
+        layout.addWidget(self.deck_row)
 
         navigation = QHBoxLayout()
         self.page_jump = QComboBox()
@@ -306,8 +322,9 @@ class Workspace(QDialog):
         page_menu.addAction("Include all unsaved pages", lambda: self.check_pages(True))
         page_menu.addAction("Exclude all pages", lambda: self.check_pages(False))
         page_menu.addSeparator()
-        page_menu.addAction("Split current page with AI…", self.split_page)
+        self.split_action = page_menu.addAction("Split current page with AI…", self.split_page)
         self.reanalyze_action = page_menu.addAction("Reanalyze completed pages…", lambda: self.prepare(reanalyze=True))
+        self.remove_action = page_menu.addAction("Remove current page from Final Review", self.remove_from_review)
         page_actions.setMenu(page_menu)
         navigation.addWidget(page_actions)
         layout.addLayout(navigation)
@@ -349,15 +366,21 @@ class Workspace(QDialog):
         actions.addWidget(self.cancel_button)
         actions.addStretch()
         self.prepare_button = self.control("Prepare masks", self.prepare)
-        self.save_button = self.control("Save selected pages", self.save_pages, "primary")
+        self.stage_button = self.control("Add selected pages to Final Review", self.stage_pages, "primary")
+        self.review_button = self.control("Final Review (0)", self.toggle_review)
+        self.finish_button = self.control("Ready/Finish", self.save_pages, "finish")
+        self.finish_button.setAutoDefault(False)
         actions.addWidget(self.prepare_button)
-        actions.addWidget(self.save_button)
-        actions.addWidget(self.control("Ready/Finish", self.accept, "finish"))
+        actions.addWidget(self.stage_button)
+        actions.addWidget(self.review_button)
+        actions.addWidget(self.finish_button)
         layout.addLayout(actions)
         self.status = self.label("Open or drop a PDF, or paste an image.", "secondary")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.mode.idClicked.connect(self.update_actions)
+        self.scope.currentIndexChanged.connect(self.update_actions)
+        self.deck_picker.currentIndexChanged.connect(self.update_actions)
         self.update_page_count()
 
     def label(self, text, role=""):
@@ -402,11 +425,25 @@ class Workspace(QDialog):
         self.refresh()
         self.update_actions()
 
+    @property
+    def reviewing(self):
+        return self.analysis_view is not None
+
+    def is_selectable(self, page):
+        return not page.saved and (self.reviewing or page not in self.review_queue)
+
+    def is_included(self, row):
+        return self.thumbnails.item(row).checkState() == Qt.CheckState.Checked
+
     def check_pages(self, included):
         for row, page in enumerate(self.pages):
-            if not page.saved:
+            if self.is_selectable(page):
                 self.thumbnails.item(row).setCheckState(
                     Qt.CheckState.Checked if included else Qt.CheckState.Unchecked)
+
+    def ready_pages(self):
+        return [page for page in self.selected_pages()
+                if any(mask["id"] not in page.excluded for mask in page.masks)]
 
     def update_page_count(self, *_):
         count = len(self.selected_pages())
@@ -414,12 +451,72 @@ class Workspace(QDialog):
         self.update_actions()
 
     def update_actions(self, *_):
+        reviewing = self.reviewing
+        for widget in (self.source_button, self.mode_row, self.prompt_row, self.prepare_button, self.stage_button):
+            widget.setVisible(not reviewing)
+        self.deck_row.setVisible(reviewing)
+        self.finish_button.setVisible(reviewing)
+        ready = not self.stop and bool(self.ready_pages())
+        self.stage_button.setEnabled(not reviewing and ready)
+        self.finish_button.setEnabled(reviewing and ready and self.deck_picker.currentData() is not None)
+        queued = sum(not page.saved for page in self.review_queue)
+        self.review_button.setText("Back to Analysis" if reviewing else f"Final Review ({queued})")
+        self.review_button.setEnabled(not self.stop and (reviewing or queued > 0))
+        page = self.current()
+        editable = not reviewing and page is not None and self.is_selectable(page) and not self.stop
         self.prepare_button.setText(("Draw masks", "Run OCR", "Analyze with AI")[self.mode.checkedId()])
-        self.prepare_button.setEnabled(self.current() is not None and not self.stop)
-        self.save_button.setEnabled(not self.stop and any(
-            mask["id"] not in page.excluded for page in self.selected_pages() for mask in page.masks))
+        self.prepare_button.setEnabled(bool(editable or (not reviewing and not self.stop
+                                                        and self.scope.currentIndex() and self.selected_pages())))
         self.page_jump.setEnabled(bool(self.pages) and not self.stop)
-        self.reanalyze_action.setEnabled(self.mode.checkedId() == 2 and bool(self.pages) and not self.stop)
+        self.reanalyze_action.setVisible(not reviewing)
+        self.reanalyze_action.setEnabled(self.mode.checkedId() == 2 and self.prepare_button.isEnabled())
+        self.split_action.setVisible(not reviewing)
+        self.split_action.setEnabled(bool(editable))
+        self.remove_action.setVisible(reviewing)
+        self.remove_action.setEnabled(reviewing and page is not None and not page.saved and not self.stop)
+
+    def stage_pages(self):
+        pages = self.ready_pages()
+        self.review_queue.extend(pages)
+        staged = set(pages)
+        self.thumbnails.blockSignals(True)
+        for row, page in enumerate(self.pages):
+            if page in staged:
+                item = self.thumbnails.item(row)
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                item.setText(f"{page.title} · Queued")
+        self.thumbnails.blockSignals(False)
+        self.status.setText(f"Added {len(pages)} page(s) to Final Review. Open Final Review to send them to a deck.")
+        self.refresh()
+        self.update_page_count()
+
+    def toggle_review(self):
+        if self.stop:
+            return
+        if self.reviewing:
+            self.review_excluded = {page for row, page in enumerate(self.pages) if not self.is_included(row)}
+            pages, row, included = self.analysis_view
+            self.analysis_view = None
+            self.populate(pages, row, included=included)
+            self.status.setText("Continue analyzing or add more pages to Final Review.")
+        else:
+            self.analysis_view = (self.pages, self.thumbnails.currentRow(),
+                                  set(self.selected_pages()))
+            self.populate(self.review_queue.copy(), included=set(self.review_queue) - self.review_excluded)
+            self.status.setText("Review the checked pages and choose a destination deck before clicking Ready/Finish.")
+
+    def remove_from_review(self):
+        page = self.current()
+        if not self.reviewing or page is None or page.saved or self.stop:
+            return
+        self.review_queue.remove(page)
+        self.review_excluded.discard(page)
+        remaining = [item for item in self.pages if item is not page]
+        included = set(self.selected_pages()) - {page}
+        row = min(self.thumbnails.currentRow(), len(remaining) - 1)
+        self.populate(remaining, row, included=included)
+        self.status.setText(f"Removed {page.title} from Final Review.")
 
     def open_settings(self):
         show_settings(self, lambda _: None)
@@ -433,28 +530,35 @@ class Workspace(QDialog):
         row = self.thumbnails.currentRow()
         return self.pages[row] if 0 <= row < len(self.pages) else None
 
-    def populate(self, pages, row=0):
+    def populate(self, pages, row=0, *, included=None):
         self.thumbnails.blockSignals(True)
         self.page_jump.blockSignals(True)
         self.thumbnails.clear()
         self.page_jump.clear()
         self.pages = pages
         for page in pages:
-            item = QListWidgetItem(QIcon(QPixmap.fromImage(page.image)), page.title)
-            item.setCheckState(Qt.CheckState.Unchecked if page.saved else Qt.CheckState.Checked)
+            suffix = " · Sent" if page.saved else " · Queued" if not self.is_selectable(page) else ""
+            item = QListWidgetItem(QIcon(QPixmap.fromImage(page.image)), page.title + suffix)
+            selected = self.is_selectable(page) and (included is None or page in included)
+            item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
+            if not self.is_selectable(page):
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
             self.thumbnails.addItem(item)
             self.page_jump.addItem(page.title)
         self.thumbnails.blockSignals(False)
         self.page_jump.blockSignals(False)
         self.thumbnails.setCurrentRow(row)
+        self.page_changed(self.thumbnails.currentRow())
         self.update_page_count()
 
     def dragEnterEvent(self, event):
-        if any(url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
+        if not self.reviewing and not self.stop and any(url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")
                for url in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if self.reviewing or self.stop:
+            return
         for url in event.mimeData().urls():
             if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf"):
                 self.render_pdf(url.toLocalFile())
@@ -488,7 +592,7 @@ class Workspace(QDialog):
 
     def add_mask(self, box):
         page = self.current()
-        if not page or page.saved or self.stop:
+        if not page or not self.is_selectable(page) or self.stop or self.reviewing:
             return
         self.mask_serial = getattr(self, "mask_serial", 0) + 1
         key = f"manual-{self.mask_serial}"
@@ -530,10 +634,10 @@ class Workspace(QDialog):
             card = groups[mask["group"]]
             counts[card] = counts.get(card, 0) + 1
             self.add_choice(f"Card {card} · Box {counts[card]}", ("mask", mask["id"]),
-                            mask["id"] not in page.excluded, page.saved)
+                            mask["id"] not in page.excluded, not self.is_selectable(page))
         for index, note in enumerate(page.corrections + page.pearls + page.answers):
             text = note.get("correction") or note["text"]
-            self.add_choice(note["topic"] + " · " + text, ("extra", index), index in page.approved, page.saved)
+            self.add_choice(note["topic"] + " · " + text, ("extra", index), index in page.approved, not self.is_selectable(page))
 
     def add_choice(self, text, data, checked, saved):
         item = QListWidgetItem(text)
@@ -556,12 +660,11 @@ class Workspace(QDialog):
         self.update_actions()
 
     def selected_pages(self):
-        return [page for index, page in enumerate(self.pages) if not page.saved and
-                self.thumbnails.item(index).checkState() == Qt.CheckState.Checked]
+        return [page for index, page in enumerate(self.pages) if self.is_selectable(page) and self.is_included(index)]
 
     def prepare(self, *, reanalyze=False):
         current = self.current()
-        pages = self.selected_pages() if self.scope.currentIndex() else [current] if current and not current.saved else []
+        pages = self.selected_pages() if self.scope.currentIndex() else [current] if current and self.is_selectable(current) else []
         if not pages:
             self.status.setText("Choose a page to prepare.")
             return
@@ -659,7 +762,7 @@ class Workspace(QDialog):
 
     def split_page(self):
         page = self.current()
-        if not page or page.saved:
+        if not page or not self.is_selectable(page) or self.reviewing:
             return
         if page.masks and not askUser("Replace this page’s current draft with separate slide previews?",
                                      parent=self, defaultno=True):
@@ -735,40 +838,34 @@ class Workspace(QDialog):
             super().reject()
 
     def confirm_discard(self):
-        remaining = sum(bool(page.masks) and not page.saved for page in self.pages)
+        source = self.analysis_view[0] if self.reviewing else self.pages
+        remaining = sum(bool(page.masks) and not page.saved for page in set(source + self.review_queue))
         return not remaining or askUser(
             f"Discard unsaved occlusions on {remaining} page(s) and close?",
             parent=self, defaultno=True,
         )
 
-    def accept(self):
-        if self.stop:
-            return
-        if any(mask["id"] not in page.excluded for page in self.selected_pages() for mask in page.masks):
-            self.save_pages(close_after=True)
-        elif self.confirm_discard():
-            super().accept()
-
-    def save_pages(self, *, close_after=False):
+    def save_pages(self):
         if mw.col is not self.col:
             showWarning("Reopen this workspace in the current profile.", parent=self)
             return
-        if self.stop:
+        if self.stop or not self.reviewing:
             return
-        pages = [page for page in self.selected_pages()
-                 if any(mask["id"] not in page.excluded for mask in page.masks)]
+        pages = self.ready_pages()
         if not pages:
-            self.status.setText("Select at least one page with an included mask.")
+            self.status.setText("Check at least one page with an included mask in Final Review.")
             return
         try:
             config = settings()
             model = note_type(self.col)
             indices = self.col._backend.get_image_occlusion_fields(model["id"])
-            deck = self.col.decks.current()
+            deck = self.col.decks.get(self.deck_picker.currentData(), default=False)
+            if not deck:
+                raise ValueError("Choose an existing destination deck.")
         except Exception as error:
             showWarning(f"Could not start saving. Your drafts are still open. {error}", parent=self)
             return
-        count = 0
+        count = card_count = 0
         stop = self.stop = Cancellation()
         for control in [*self.controls, self.checklist, self.thumbnails]:
             control.setEnabled(False)
@@ -784,13 +881,13 @@ class Workspace(QDialog):
             self.update_page_count()
             if count:
                 mw.reset()
-            if success and close_after and self.confirm_discard():
+            if success and self.confirm_discard():
                 from aqt.utils import tooltip
                 tooltip(message, parent=mw)
                 super(Workspace, self).accept()
 
         def save_next():
-            nonlocal count
+            nonlocal count, card_count
             if stop.is_set():
                 finish(f"Stopped after saving {count} of {len(pages)} notes. Remaining drafts are still open.")
                 return
@@ -808,12 +905,16 @@ class Workspace(QDialog):
                 self.col.add_note(note, deck["id"])
                 page.saved = True
                 count += 1
-                self.thumbnails.item(self.pages.index(page)).setCheckState(Qt.CheckState.Unchecked)
+                item = self.thumbnails.item(self.pages.index(page))
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                item.setText(f"{page.title} · Sent")
+                card_count += len(note.card_ids())
             except Exception as error:
                 finish(f"Saved {count} of {len(pages)} notes. Error on {page.title}: {error}")
                 return
             if count == len(pages):
-                finish(f"Saved {count} Image Occlusion notes to {deck['name']}.", success=True)
+                finish(f"Saved {count} Image Occlusion notes with {card_count} cards to {deck['name']}.", success=True)
             else:
                 self.status.setText(f"Saving notes… {count} of {len(pages)} saved")
                 QTimer.singleShot(0, save_next)

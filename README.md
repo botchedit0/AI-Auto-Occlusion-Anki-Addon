@@ -191,9 +191,11 @@ replace it with independently editable slide previews.
 
 Scroll the thumbnail strip horizontally or use **Go to page**. Uncheck pages to
 exclude them and uncheck masks or explanations in the page checklist to omit
-them. **Save selected pages** creates one note per checked page with included
-masks in Anki’s current deck. Card group numbering starts separately for each
-page.
+them. **Add selected pages to Final Review** collects checked pages from each
+batch while the workspace is open. Continue analyzing, then open **Final
+Review**, select a destination deck, and click **Ready/Finish** to create the
+notes. Anki creates one note per checked page with included masks. Card group
+numbering starts separately for each page.
 
 
 Full PDF analysis sends one page per AI request and keeps completed drafts while
