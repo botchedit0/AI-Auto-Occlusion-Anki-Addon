@@ -194,3 +194,10 @@ exclude them and uncheck masks or explanations in the page checklist to omit
 them. **Save selected pages** creates one note per checked page with included
 masks in Anki’s current deck. Card group numbering starts separately for each
 page.
+
+
+Full PDF analysis sends one page per AI request and keeps completed drafts while
+the workspace stays open. Run **Analyze with AI** again in Full PDF mode after a
+provider interruption to continue with unfinished pages. To redo completed pages,
+use **Page actions → Reanalyze completed pages**. Provider usage limits still
+apply to the run.

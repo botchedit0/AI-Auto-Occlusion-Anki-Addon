@@ -101,7 +101,7 @@ def multiple_choice_extras(result):
     return [note for note in result["extra"] if groups.get(note["mask_id"], "").startswith("mcq-")]
 
 
-def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline):
+def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline, *, model_checked=False):
     mask = config.get("smart_mcq_masks", DEFAULT_MCQ_MASKS)
     if type(mask) is not int or not 0 <= mask <= DEFAULT_MCQ_MASKS:
         mask = DEFAULT_MCQ_MASKS
@@ -111,7 +111,7 @@ def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline
     )
     payload = dict(masks=[], history=[], instruction=instruction)
     raw = infer(config.get("smart_provider", "chatgpt"), store, config.get("smart_account"),
-                config.get("smart_model"), request, payload, cancelled)
+                config.get("smart_model"), request, payload, cancelled, model_checked=model_checked)
     return apply_edits(raw, [], request)
 
 

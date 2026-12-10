@@ -21,9 +21,9 @@ from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
 from .smart_analysis import analyze_visual_cloze, multiple_choice_extras, words_from_tsv
 from .smart_edits import apply_edits
-from .smart_inference import infer
+from .smart_inference import infer, validate_model
 from .smart_provider import AnalysisRequest
-from .smart_session import Cancellation, Store
+from .smart_session import Cancellation, ProviderError, Store
 from .smart_settings import settings, show_settings
 
 NOTE_TYPE = "Smart Image Occlusion"
@@ -135,14 +135,15 @@ class Page:
     excluded: set = field(default_factory=set)
     saved: bool = False
     answer_only: bool = False
+    ai_complete: bool = False
 
 
-def ocr_page(page, config):
+def ocr_page(page, config, *, include_image=True):
     width, height = page.image.width(), page.image.height()
-    png = image_bytes(page.image)
+    png = image_bytes(page.image) if include_image or page.ocr is None else b""
     if page.ocr is None:
         page.ocr, _ = _recognize(png, (width, height), config)
-    return AnalysisRequest(png, width, height, words_from_tsv(page.ocr, width, height),
+    return AnalysisRequest(png if include_image else b"", width, height, words_from_tsv(page.ocr, width, height),
                            config.get("smart_instructions", ""))
 
 
@@ -306,6 +307,7 @@ class Workspace(QDialog):
         page_menu.addAction("Exclude all pages", lambda: self.check_pages(False))
         page_menu.addSeparator()
         page_menu.addAction("Split current page with AI…", self.split_page)
+        self.reanalyze_action = page_menu.addAction("Reanalyze completed pages…", lambda: self.prepare(reanalyze=True))
         page_actions.setMenu(page_menu)
         navigation.addWidget(page_actions)
         layout.addLayout(navigation)
@@ -417,6 +419,7 @@ class Workspace(QDialog):
         self.save_button.setEnabled(not self.stop and any(
             mask["id"] not in page.excluded for page in self.selected_pages() for mask in page.masks))
         self.page_jump.setEnabled(bool(self.pages) and not self.stop)
+        self.reanalyze_action.setEnabled(self.mode.checkedId() == 2 and bool(self.pages) and not self.stop)
 
     def open_settings(self):
         show_settings(self, lambda _: None)
@@ -556,7 +559,7 @@ class Workspace(QDialog):
         return [page for index, page in enumerate(self.pages) if not page.saved and
                 self.thumbnails.item(index).checkState() == Qt.CheckState.Checked]
 
-    def prepare(self):
+    def prepare(self, *, reanalyze=False):
         current = self.current()
         pages = self.selected_pages() if self.scope.currentIndex() else [current] if current and not current.saved else []
         if not pages:
@@ -567,30 +570,58 @@ class Workspace(QDialog):
             return
         config = settings()
         ai = self.mode.checkedId() == 2
+        if ai and self.scope.currentIndex() and not reanalyze:
+            remaining = [page for page in pages if not page.ai_complete]
+            if not remaining:
+                self.status.setText("All selected pages have been analyzed. Use Page actions to reanalyze them.")
+                return
+            pages = remaining
         store = Store(mw.pm.base)
+        provider = config.get("smart_provider", "chatgpt")
         instruction = self.prompt.text().strip() or "Create focused recall cards for this material."
 
+        def progress(message):
+            mw.taskman.run_on_main(lambda: self.status.setText(message))
+
         def run_ocr(stop):
-            requests = []
-            for page in pages:
+            prepared, failures = [], []
+            for index, page in enumerate(pages, 1):
                 if stop.is_set():
                     break
-                request = ocr_page(page, config)
-                if not ai and not page.masks:
-                    page.masks = ocr_masks(page, request, config)
-                    page.answer_only = False
-                requests.append((page, request))
-            return requests
+                progress(f"Reading {page.title} with OCR · {index} of {len(pages)}")
+                try:
+                    request = ocr_page(page, config, include_image=False)
+                    if not ai and not page.masks:
+                        page.masks = ocr_masks(page, request, config)
+                        page.answer_only = False
+                except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                    failures.append(f"{page.title}: {error}")
+                else:
+                    prepared.append((page, request))
+            return prepared, failures
 
-        def run_ai(stop, requests):
+        def run_ai(stop, requests, failures):
+            validate_model(provider, store, config.get("smart_account"), config.get("smart_model"))
             outline = "\n".join(f"{page.title}: " + " ".join(word.text for word in request.words[:12])
                                 for page, request in requests)[:700]
-            for page, request in requests:
+            completed = empty = 0
+            for index, (page, request) in enumerate(requests, 1):
                 if stop.is_set():
-                    return
-                result = analyze_visual_cloze(page.title, request, config, store, stop, instruction, outline)
+                    break
+                progress(f"Analyzing {page.title} · {index} of {len(requests)}")
+                request = AnalysisRequest(image_bytes(page.image), request.width, request.height,
+                                          request.words, request.instructions)
+                try:
+                    result = analyze_visual_cloze(page.title, request, config, store, stop,
+                                                  instruction, outline, model_checked=True)
+                except (ProviderError, OSError) as error:
+                    return (f"Stopped at {page.title} after analyzing {completed} of {len(requests)} pages. "
+                            f"{error} Run Full PDF again to resume unfinished pages.")
+                except ValueError as error:
+                    failures.append(f"{page.title}: {error}")
+                    continue
                 if stop.is_set():
-                    return
+                    break
                 page.masks = result["masks"]
                 page.answer_only = True
                 page.corrections, page.pearls = result["corrections"], result["pearls"]
@@ -599,17 +630,21 @@ class Workspace(QDialog):
                 page.approved = {i for i, note in enumerate(page.corrections + page.pearls + page.answers)
                                  if i >= len(page.corrections) + len(page.pearls)
                                  or config.get("smart_auto_corrections" if "correction" in note else "smart_auto_pearls")}
+                page.ai_complete = True
+                completed += 1
+                empty += not page.masks
+            message = f"Analyzed {completed} of {len(pages)} pages. {empty} had no useful masks."
+            if failures:
+                message += f" {len(failures)} failed and can be retried. First error on {failures[0]}"
+            return message
 
-        def after_ai(_):
-            empty = sum(not page.masks for page in pages)
-            self.status.setText(f"Prepared answer masks on {len(pages) - empty} of {len(pages)} pages. "
-                                "Pages without a useful cue and answer have no masks.")
-
-        def after_ocr(requests):
+        def after_ocr(result):
+            requests, failures = result
             self.refresh()
-            if not ai:
+            if failures:
+                self.status.setText(f"OCR finished on {len(requests)} pages. First error on {failures[0]}")
+            if not ai or not requests:
                 return
-            provider = config.get("smart_provider", "chatgpt")
             provider_message = ("Send the selected images, OCR text and study instructions to ChatGPT? "
                                 "OpenAI may use credits if enabled in ChatGPT Settings → Usage."
                                 if provider == "chatgpt" else "Build answer-only masks with your local Ollama model?")
@@ -617,7 +652,8 @@ class Workspace(QDialog):
                 page.masks for page, _ in requests) else ""
             if askUser(f"OCR finished for {len(requests)} page(s). {provider_message}{replace}",
                        parent=self, defaultno=True):
-                self.work(lambda stop: run_ai(stop, requests), after_ai, "Building visual clozes with AI…")
+                self.work(lambda stop: run_ai(stop, requests, failures), self.status.setText,
+                          "Building visual clozes with AI…")
 
         self.work(run_ocr, after_ocr, "Running local OCR…")
 

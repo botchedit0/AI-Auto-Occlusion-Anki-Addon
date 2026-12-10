@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 
 from .smart_edits import SCHEMA, PROMPT
-from .smart_session import access, http, json_http, RESOURCE
+from .smart_session import access, http, json_http, ProviderError, RESOURCE
 
 OLLAMA = "http://127.0.0.1:11434/api"
 JSON_HEADERS = {"Content-Type": "application/json"}
@@ -26,7 +26,7 @@ def models(provider, store, account):
             modalities = m.get("input_modalities")
             # Older catalogs omit modalities. Only use documented vision slugs in that case.
             vision = ("image" in modalities if isinstance(modalities, list)
-                      else m["slug"] in {"gpt-6.1-sol", "gpt-6.2-sol"})
+                      else m["slug"] in {"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-luna"})
             if m.get("visibility") == "list" and vision:
                 result.append((m["slug"], m.get("display_name") or m["slug"]))
         return result
@@ -74,19 +74,25 @@ def read_stream(stream, cancelled):
             return "".join(parts)
         elif kind in ("error", "response.failed", "response.incomplete"):
             error = msg.get("response", {}).get("error") or msg.get("error") or msg
-            if error.get("code") in ("subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable"):
-                raise ValueError("ChatGPT plan usage is unavailable. Check Settings → Usage. No retry was sent.")
+            if error.get("code") in ("subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable",
+                                      "rate_limit_exceeded", "insufficient_quota"):
+                raise ProviderError("ChatGPT plan usage is unavailable. Check Settings → Usage. No retry was sent.")
             raise ValueError("ChatGPT could not complete the response.")
     raise ValueError("The stream ended before ChatGPT confirmed completion.")
 
 
-def infer(provider, store, account, model, request, payload, cancelled):
+def validate_model(provider, store, account, model):
     if not model or model not in dict(models(provider, store, account)):
-        raise ValueError("Choose an available vision model in Smart Occlusion settings.")
+        raise ProviderError("Choose an available vision model in Smart Occlusion settings.")
+
+
+def infer(provider, store, account, model, request, payload, cancelled, *, model_checked=False):
+    if not model_checked:
+        validate_model(provider, store, account, model)
     prompt = json.dumps(dict(width=request.width, height=request.height, words=[asdict(w) for w in request.words],
                              preferences=request.instructions, masks=payload["masks"],
                              card_numbers=payload.get("cardNumbers", {}), history=payload["history"],
-                             instruction=payload["instruction"]), ensure_ascii=False)
+                             instruction=payload["instruction"]), ensure_ascii=False, separators=(",", ":"))
     image = base64.b64encode(request.png).decode()
     if cancelled.is_set():
         raise ValueError("Analysis cancelled.")
