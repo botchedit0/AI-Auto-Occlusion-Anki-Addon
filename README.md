@@ -203,8 +203,10 @@ numbering starts separately for each page.
 Full PDF analysis sends one page per AI request and keeps completed drafts while
 the workspace stays open. **Settings → AI pages per batch** defaults to **Auto**,
 which processes all checked study pages. Set a smaller batch to review results
-sooner or shorten a run. Failed page requests default to five retries before the workspace moves on.
-Use **AI retries per page** to choose zero to ten. Account or quota failures pause the run. Run **Analyze with AI** again in Full PDF mode after a
+sooner or shorten a run. The first pass attempts each page once. Failed pages go to the end of the
+queue for up to five retries by default. Set zero to ten with **AI retries per
+page**. **Analysis report** lists first-pass skips, recoveries, and pages that
+reached the retry limit. Final Review uses PDF page order. Account or quota failures pause the run. Run **Analyze with AI** again in Full PDF mode after a
 provider interruption to continue with unfinished pages. To redo completed pages,
 use **Page actions → Reanalyze completed pages**. Provider usage limits still
 apply to the run.

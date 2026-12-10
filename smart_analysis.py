@@ -119,22 +119,33 @@ def multiple_choice_extras(result):
     return [note for note in result["extra"] if groups.get(note["mask_id"], "").startswith("mcq-")]
 
 
-def retry_page_analysis(analyze, cancelled, on_retry, *, retries=DEFAULT_AI_PAGE_RETRIES):
-    """Retry a failed page independently and keep account-level errors fatal."""
-    for attempt in range(retries + 1):
-        if cancelled.is_set():
-            raise ValueError("Analysis cancelled.")
-        try:
-            return analyze()
-        except (ValueError, OSError) as error:
-            if isinstance(error, ProviderError) and not error.retry_inference:
-                raise
-            if attempt == retries:
-                raise ValueError(f"Failed after {attempt + 1} attempts. {error}") from error
-            delay = min(2 ** attempt, 16)
-            on_retry(attempt + 1, retries, delay)
-            if cancelled.wait(delay):
-                raise ValueError("Analysis cancelled.") from None
+def analyze_page_queue(pages, analyze, cancelled, on_attempt, *, retries=DEFAULT_AI_PAGE_RETRIES):
+    """Run the first pass before retrying pending pages in rounds."""
+    pending = list(pages)
+    for retry in range(retries + 1):
+        if not pending or cancelled.is_set():
+            return
+        if retry and cancelled.wait(min(2 ** (retry - 1), 16)):
+            return
+        next_round = []
+        for page in pending:
+            if cancelled.is_set():
+                return
+            on_attempt(page, retry)
+            try:
+                result = analyze(page)
+            except (ValueError, OSError) as error:
+                if cancelled.is_set():
+                    return
+                yield page, retry, None, error
+                if isinstance(error, ProviderError) and not error.retry_inference:
+                    return
+                next_round.append(page)
+            else:
+                if cancelled.is_set():
+                    return
+                yield page, retry, result, None
+        pending = next_round
 
 
 def analyze_visual_cloze(title, request, config, store, cancelled, goal, outline, *, model_checked=False):

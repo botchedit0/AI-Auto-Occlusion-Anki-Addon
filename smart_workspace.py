@@ -15,12 +15,12 @@ from aqt.qt import (
     QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
-from aqt.utils import askUser, showWarning
+from aqt.utils import askUser, showInfo, showWarning
 
 from .card_extras import update_extras
 from .ocr_engine import _recognize, _parse_and_clean_lines, _merge_lines_syntax_aware
-from .smart_analysis import (analyze_visual_cloze, configured_batch_pages, configured_page_retries,
-                             multiple_choice_extras, retry_page_analysis, words_from_tsv)
+from .smart_analysis import (analyze_page_queue, analyze_visual_cloze, configured_batch_pages,
+                             configured_page_retries, multiple_choice_extras, words_from_tsv)
 from .smart_edits import apply_edits
 from .smart_inference import infer, validate_model
 from .smart_provider import AnalysisRequest
@@ -137,6 +137,7 @@ class Page:
     saved: bool = False
     answer_only: bool = False
     ai_complete: bool = False
+    order: tuple[int, ...] = ()
 
 
 def ocr_page(page, config, *, include_image=True):
@@ -291,6 +292,8 @@ class Workspace(QDialog):
         self.col = mw.col
         self.pages = []
         self.review_queue = []
+        self.document_number = 0
+        self.analysis_report = ""
         self.analysis_view = None
         self.review_excluded = set()
         self.live_preview = False
@@ -423,6 +426,8 @@ class Workspace(QDialog):
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_work)
         actions.addWidget(self.cancel_button)
+        self.report_button = self.control("Analysis report", self.show_analysis_report)
+        actions.addWidget(self.report_button)
         actions.addStretch()
         self.prepare_button = self.control("Prepare masks", self.prepare)
         self.stage_button = self.control("Add selected pages to Final Review", self.stage_pages, "primary")
@@ -520,6 +525,7 @@ class Workspace(QDialog):
         self.finish_button.setVisible(reviewing)
         self.manual_review.setVisible(reviewing)
         self.include_slide.setVisible(reviewing)
+        self.report_button.setEnabled(bool(self.analysis_report) and not self.stop)
         ready = not self.stop and bool(self.ready_pages())
         self.stage_button.setEnabled(not reviewing and ready)
         self.finish_button.setEnabled(reviewing and ready and self.deck_picker.currentData() is not None)
@@ -548,6 +554,7 @@ class Workspace(QDialog):
     def stage_pages(self):
         pages = self.ready_pages()
         self.review_queue.extend(pages)
+        self.review_queue.sort(key=lambda page: page.order)
         staged = set(pages)
         self.thumbnails.blockSignals(True)
         for row, page in enumerate(self.pages):
@@ -644,9 +651,14 @@ class Workspace(QDialog):
 
     def render_pdf(self, path):
         self.work(lambda _: pdf_pages(path),
-                  lambda images: self.populate([Page(f"Page {i}", image)
-                                                for i, image in enumerate(images, 1)]),
+                  self.load_document_images,
                   "Rendering PDF pages…")
+
+    def load_document_images(self, images, *, single_image=False):
+        self.document_number += 1
+        self.populate([Page("Image" if single_image else f"Page {index}", image,
+                            order=(self.document_number, index))
+                       for index, image in enumerate(images, 1)])
 
     def load_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open image", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
@@ -660,7 +672,7 @@ class Workspace(QDialog):
         if image.isNull():
             showWarning("No readable image was found.", parent=self)
             return
-        self.populate([Page("Image", image)])
+        self.load_document_images([image], single_image=True)
 
     def set_current_page_included(self, checked):
         item = self.thumbnails.currentItem()
@@ -887,39 +899,74 @@ class Workspace(QDialog):
             validate_model(provider, store, config.get("smart_account"), config.get("smart_model"))
             outline = "\n".join(f"{page.title}: " + " ".join(word.text for word in request.words[:12])
                                 for page, request in requests)[:700]
+            request_by_page = dict(requests)
+            ordinal = {page: index for index, (page, _) in enumerate(requests, 1)}
+            skipped, recovered, exhausted, recovered_empty = [], [], [], []
             completed = empty = 0
-            for index, (page, request) in enumerate(requests, 1):
-                if stop.is_set():
-                    break
-                progress(f"Analyzing {page.title} · {index} of {len(requests)}")
+            interruption = ""
+
+            def analyze_one(page):
+                request = request_by_page[page]
                 request = AnalysisRequest(image_bytes(page.image), request.width, request.height,
                                           request.words, request.instructions)
-                try:
-                    result = retry_page_analysis(
-                        lambda: analyze_visual_cloze(page.title, request, config, store, stop,
-                                                     instruction, outline, model_checked=True),
-                        stop,
-                        lambda retry, total, delay: progress(
-                            f"Retrying {page.title} · retry {retry} of {total} in {delay}s"),
-                        retries=retries,
-                    )
-                except ProviderError as error:
-                    return (f"Stopped at {page.title} after analyzing {completed} of {len(requests)} pages. "
-                            f"{error} Run Full PDF again to resume unfinished pages.")
-                except ValueError as error:
-                    failures.append(f"{page.title}: {error}")
+                return analyze_visual_cloze(page.title, request, config, store, stop,
+                                            instruction, outline, model_checked=True)
+
+            def on_attempt(page, retry):
+                if retry:
+                    progress(f"Retrying {page.title} · retry {retry} of {retries} "
+                             f"· {len(skipped)} skipped on first pass")
+                else:
+                    progress(f"Analyzing {page.title} · {ordinal[page]} of {len(requests)}")
+
+            for page, retry, result, error in analyze_page_queue(
+                    request_by_page, analyze_one, stop, on_attempt, retries=retries):
+                if error is not None:
+                    if isinstance(error, ProviderError) and not error.retry_inference:
+                        interruption = f"Stopped at {page.title}. {error} Run Full PDF again to resume."
+                        break
+                    if not retry:
+                        skipped.append(page)
+                    if retry == retries:
+                        exhausted.append(page)
                     continue
-                if stop.is_set():
-                    break
                 mw.taskman.run_on_main(lambda page=page, result=result: show_completed(page, result))
                 completed += 1
                 empty += not result["masks"]
-            message = f"Analyzed {completed} of {len(pages)} pages. {empty} had no useful masks."
-            if failures:
-                message += f" {len(failures)} failed and can be retried. First error on {failures[0]}"
+                if retry:
+                    (recovered if result["masks"] else recovered_empty).append(page)
+            pending = [page for page in skipped
+                       if page not in recovered and page not in recovered_empty and page not in exhausted]
+            summary = (f"Analyzed {completed} of {len(pages)} pages. "
+                       f"First-pass skips: {len(skipped)}. Recovered with masks: {len(recovered)}. "
+                       f"Retry limit reached: {len(exhausted)}. No masks: {empty}.")
+            if stop.is_set():
+                summary = "Analysis cancelled. " + summary
+            if interruption:
+                summary += " " + interruption
             if deferred:
-                message += f" {deferred} more selected pages remain for later runs."
-            return message
+                summary += f" {deferred} more selected pages remain for later runs."
+
+            def report_section(label, slides):
+                titles = ", ".join(page.title for page in sorted(slides, key=lambda page: page.order))
+                return f"<b>{label} ({len(slides)})</b><br>{html.escape(titles or 'None')}"
+
+            sections = [
+                report_section("Skipped on first pass", skipped),
+                report_section("Recovered and available for Final Review", recovered),
+                report_section("Recovered with no masks", recovered_empty),
+                report_section("Reached retry limit", exhausted),
+                report_section("Skipped and still pending", pending),
+            ]
+            if failures:
+                sections.append(f"<b>OCR failures ({len(failures)})</b><br>"
+                                + "<br>".join(html.escape(failure) for failure in failures))
+            return summary, "<p>" + "</p><p>".join([html.escape(summary), *sections]) + "</p>"
+
+        def after_ai(result):
+            summary, report = result
+            self.analysis_report = report
+            self.status.setText(summary + " Open Analysis report for page numbers.")
 
         def after_ocr(result):
             requests, failures = result
@@ -939,10 +986,15 @@ class Workspace(QDialog):
                        parent=self, defaultno=True):
                 nonlocal follow_page
                 follow_page = self.current()
-                self.work(lambda stop: run_ai(stop, requests, failures), self.status.setText,
+                self.analysis_report = ""
+                self.work(lambda stop: run_ai(stop, requests, failures), after_ai,
                           "Building visual clozes with AI…", live_preview=True)
 
         self.work(run_ocr, after_ocr, "Running local OCR…")
+
+    def show_analysis_report(self):
+        if self.analysis_report:
+            showInfo(self.analysis_report, parent=self)
 
     def split_page(self):
         page = self.current()
@@ -974,7 +1026,7 @@ class Workspace(QDialog):
                 raise ValueError("The AI did not find multiple sections on this page.")
             return [Page(f"{page.title} · Slide {i}", page.image.copy(
                 round(x * request.width), round(y * request.height),
-                round(w * request.width), round(h * request.height)))
+                round(w * request.width), round(h * request.height)), order=(*page.order, i))
                 for i, (x, y, w, h) in enumerate(crops, 1)]
 
         def finish(sections):
@@ -1018,7 +1070,7 @@ class Workspace(QDialog):
             try:
                 result = future.result()
                 self.status.setText("Work cancelled." if stop.is_set() else "Review the pages and save the ones you want.")
-                if not stop.is_set():
+                if live_preview or not stop.is_set():
                     finish(result)
             except Exception as error:
                 self.status.setText("Work cancelled." if stop.is_set() else str(error))

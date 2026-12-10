@@ -45,30 +45,35 @@ class VisualClozeTest(unittest.TestCase):
         }
         self.assertEqual(analysis.multiple_choice_extras(result), [result["extra"][0]])
 
-    def test_retries_only_the_failed_page_up_to_five_times(self):
+    def test_retry_rounds_start_after_all_untried_pages(self):
         stop = unittest.mock.Mock()
         stop.is_set.return_value = False
         stop.wait.return_value = False
-        attempt = unittest.mock.Mock(side_effect=[TimeoutError("fixture")] * 5 + ["completed"])
-        on_retry = unittest.mock.Mock()
-        self.assertEqual(analysis.retry_page_analysis(attempt, stop, on_retry), "completed")
-        self.assertEqual(attempt.call_count, 6)
-        self.assertEqual(on_retry.call_count, 5)
+        attempts = []
 
-        attempt = unittest.mock.Mock(side_effect=ValueError("invalid response"))
-        with self.assertRaisesRegex(ValueError, "Failed after 6 attempts"):
-            analysis.retry_page_analysis(attempt, stop, on_retry)
-        self.assertEqual(attempt.call_count, 6)
+        def analyze_page(page):
+            attempts.append(page)
+            if page == 2 and attempts.count(page) < 3:
+                raise TimeoutError("temporary")
+            if page == 4:
+                raise ValueError("invalid response")
+            return page
+
+        results = list(analysis.analyze_page_queue(
+            [1, 2, 3, 4, 5], analyze_page, stop, unittest.mock.Mock(), retries=2))
+        self.assertEqual(attempts, [1, 2, 3, 4, 5, 2, 4, 2, 4])
+        self.assertEqual(results[-2], (2, 2, 2, None))
+        self.assertIsInstance(results[-1][-1], ValueError)
 
     def test_account_failure_stops_without_retry(self):
         attempt = unittest.mock.Mock(side_effect=analysis.ProviderError("quota exhausted"))
         stop = unittest.mock.Mock()
         stop.is_set.return_value = False
-        with self.assertRaisesRegex(analysis.ProviderError, "quota exhausted"):
-            analysis.retry_page_analysis(attempt, stop, unittest.mock.Mock())
-        attempt.assert_called_once()
+        results = list(analysis.analyze_page_queue([1, 2], attempt, stop, unittest.mock.Mock()))
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0][-1], analysis.ProviderError)
+        attempt.assert_called_once_with(1)
         stop.wait.assert_not_called()
-
 
     def test_retry_setting_can_disable_or_extend_retries(self):
         for configured in (0, 10):
@@ -78,6 +83,7 @@ class VisualClozeTest(unittest.TestCase):
                 stop.wait.return_value = False
                 attempt = unittest.mock.Mock(side_effect=TimeoutError("fixture"))
                 retries = analysis.configured_page_retries({"smart_page_retries": configured})
-                with self.assertRaisesRegex(ValueError, f"Failed after {retries + 1} attempts"):
-                    analysis.retry_page_analysis(attempt, stop, unittest.mock.Mock(), retries=retries)
+                results = list(analysis.analyze_page_queue(
+                    [1], attempt, stop, unittest.mock.Mock(), retries=retries))
+                self.assertEqual(len(results), configured + 1)
                 self.assertEqual(attempt.call_count, configured + 1)
