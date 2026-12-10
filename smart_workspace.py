@@ -386,6 +386,7 @@ class Workspace(QDialog):
         super().__init__(mw)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.stop_at_results = False
+        self.profile_closing = False
         self.col = mw.col
         self.pages = []
         self.review_queue = []
@@ -1253,7 +1254,10 @@ class Workspace(QDialog):
         instruction = self.prompt.text().strip() or "Create focused recall cards for this material."
 
         def progress(message):
-            mw.taskman.run_on_main(lambda: self.status.setText(message))
+            def update():
+                if not self.profile_closing:
+                    self.status.setText(message)
+            mw.taskman.run_on_main(update)
 
         def run_ocr(stop):
             prepared, failures = [], []
@@ -1274,6 +1278,8 @@ class Workspace(QDialog):
 
         def show_completed(page, result):
             nonlocal follow_page, following
+            if self.profile_closing:
+                return
             page.masks = result["masks"]
             page.undo_masks.clear()
             page.redo_masks.clear()
@@ -1493,6 +1499,8 @@ class Workspace(QDialog):
         self.status.setText(message)
 
         def done(future):
+            if self.profile_closing:
+                return
             self.stop = None
             self.live_preview = False
             if live_preview:
@@ -1546,6 +1554,13 @@ class Workspace(QDialog):
         if self.stop:
             self.stop_here_button.setEnabled(False)
             self.stop.set()
+
+    def shutdown_for_profile(self):
+        self.profile_closing = True
+        if self.stop:
+            self.stop.set()
+        # Profile shutdown must bypass the window's hide and draft prompts.
+        QDialog.reject(self)
 
     def closeEvent(self, event):
         if self.stop:
@@ -1649,6 +1664,8 @@ class Workspace(QDialog):
 
         def save_next():
             nonlocal count, card_count
+            if self.profile_closing:
+                return
             if stop.is_set():
                 finish(f"Stopped after saving {count} of {len(pages)} notes. Remaining drafts are still open.")
                 return
@@ -1716,6 +1733,11 @@ def clear_workspace(_result):
     _workspace = None
 
 
+def close_profile_workspace():
+    if _workspace is not None:
+        _workspace.shutdown_for_profile()
+
+
 def add_editor_button(buttons, editor):
     if editor.addMode:
         buttons.append(editor.addButton(None, "smart-image-workspace", open_workspace,
@@ -1727,3 +1749,4 @@ def install():
     action.triggered.connect(lambda: open_workspace())
     mw.form.menuTools.addAction(action)
     gui_hooks.editor_did_init_buttons.append(add_editor_button)
+    gui_hooks.profile_will_close.append(close_profile_workspace)
