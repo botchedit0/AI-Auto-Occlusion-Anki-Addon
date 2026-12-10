@@ -19,6 +19,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .smart_credentials import credential_item
+
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 TOKEN = ISSUER + "/api/accounts/oauth/token"
@@ -150,6 +152,7 @@ class Store:
     def __init__(self, base):
         self.folder = Path(base) / "smart-occlusion-auth"
         self.path = self.folder / "accounts.bin"
+        self.pointer = self.folder / "keyring.json"
 
     @contextmanager
     def locked(self):
@@ -165,21 +168,51 @@ class Store:
             yield
 
     def read(self):
+        if os.name == "nt":
+            if self.path.exists():
+                return json.loads(protect(self.path.read_bytes(), reading=True))
+            state = {"host": uuid.uuid4().urn, "accounts": {}}
+            self.save(state)
+            return state
+        if self.pointer.exists():
+            pointer = json.loads(self.pointer.read_bytes())
+            host = pointer["host"]
+            if pointer["stored"]:
+                state = json.loads(credential_item(host))
+                if state["host"] != host:
+                    raise ValueError("The credential store returned a different Smart Occlusion installation.")
+                # A previous migration may have been interrupted after writing the pointer.
+                self.path.unlink(missing_ok=True)
+                return state
         if self.path.exists():
-            return json.loads(protect(self.path.read_bytes(), reading=True))
-        state = {"host": uuid.uuid4().urn, "accounts": {}}
-        self.save(state)
-        return state
+            state = json.loads(self.path.read_bytes())
+            self.save(state)
+            return state
+        if not self.pointer.exists():
+            host = uuid.uuid4().urn
+            self._write(self.pointer, json.dumps({"host": host, "stored": False}).encode())
+        return {"host": host, "accounts": {}}
 
     def save(self, state):
-        data = protect(json.dumps(state).encode())
+        data = json.dumps(state).encode()
+        if os.name == "nt":
+            self._write(self.path, protect(data))
+            return
+        host = state["host"]
+        credential_item(host, data)
+        if credential_item(host) != data:
+            raise ValueError("Could not verify the saved Smart Occlusion credentials.")
+        self._write(self.pointer, json.dumps({"host": host, "stored": True}).encode())
+        self.path.unlink(missing_ok=True)
+
+    def _write(self, target, data):
         fd, path = tempfile.mkstemp(dir=self.folder)
         try:
             with os.fdopen(fd, "wb") as output:
                 output.write(data)
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(path, self.path)
+            os.replace(path, target)
         finally:
             Path(path).unlink(missing_ok=True)
 
@@ -320,7 +353,8 @@ def credentials(tokens, previous=None):
 def sign_in(store, prior="", cancelled=None):
     with store.locked():
         state = store.read()
-        account = state["accounts"].get(prior, {})
+        if not state["accounts"]:
+            store.save(state)
     nonce, csrf, verifier = (secrets.token_urlsafe(48) for _ in range(3))
     received = []
 
@@ -352,12 +386,7 @@ def sign_in(store, prior="", cancelled=None):
                      state=csrf, nonce=nonce, redirect_uri=redirect, resource=RESOURCE,
                      response_type="code", scope="openid profile email offline_access resource.invoke " + DIRECT,
                      code_challenge=b64url(hashlib.sha256(verifier.encode()).digest()), code_challenge_method="S256")
-        if prior:
-            if account.get("id_token"):
-                query["id_token_hint"] = account["id_token"]
-            if account.get("email"):
-                query["login_hint"] = account["email"]
-        else:
+        if not prior:
             query["agent_name_hint"] = "Anki Smart Occlusion"
         if not webbrowser.open(ISSUER + "/api/accounts/authorize?" + urlencode(query)):
             raise ValueError("Could not open your system browser.")

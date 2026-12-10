@@ -85,6 +85,7 @@ def show_settings(editor, cancel_account):
     form.addRow(buttons)
     stop = Event()
     labels = {}
+    credential_error = ""
 
     def selection():
         chat = provider.currentData() == "chatgpt"
@@ -94,12 +95,18 @@ def show_settings(editor, cancel_account):
         logout.setEnabled(connected)
         model.clear()
         refresh.setEnabled(connected or not chat)
-        status.setText(("Connected" if connected else "Sign in to use your ChatGPT plan") if chat
+        status.setText((credential_error or ("Connected" if connected else "Sign in to use your ChatGPT plan")) if chat
                        else "Discover installed models on 127.0.0.1:11434")
 
     def reload_accounts(selected):
-        nonlocal labels
-        labels = store.labels()
+        nonlocal labels, credential_error
+        try:
+            labels = store.labels()
+        except (ValueError, OSError) as error:
+            labels = {}
+            credential_error = str(error)
+        else:
+            credential_error = ""
         accounts.blockSignals(True)
         accounts.clear()
         accounts.addItem("Add an account…", "")
@@ -171,7 +178,10 @@ def show_settings(editor, cancel_account):
 
         def signed_out(ok):
             reload_accounts(selected)
-            status.setText("Signed out." if ok else "Local session cleared. Check remote access in ChatGPT Settings.")
+            if credential_error or labels.get(selected, ("", False))[1]:
+                status.setText("Could not verify local sign-out. Check the credential store and disconnect in ChatGPT Settings.")
+            else:
+                status.setText("Signed out." if ok else "Local session cleared. Check remote access in ChatGPT Settings.")
 
         run(revoke, signed_out, "Signing out…")
 

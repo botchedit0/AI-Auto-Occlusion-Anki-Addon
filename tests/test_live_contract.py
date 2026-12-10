@@ -135,6 +135,50 @@ class TestAuth(unittest.TestCase):
     tokens = dict(access_token="access", refresh_token="refresh", scope=auth.DIRECT,
                   token_type="Bearer", id_token="test", expires_in=3600)
 
+    def setUp(self):
+        super().setUp()
+        self.vault = {}
+        hook = patch.object(auth, "credential_item", side_effect=self.vault_item)
+        hook.start()
+        self.addCleanup(hook.stop)
+
+    def vault_item(self, host, data=None):
+        if data is None:
+            return self.vault[host]
+        self.vault[host] = data
+
+    @unittest.skipIf(os.name == "nt", "Windows keeps its encrypted DPAPI file")
+    def test_legacy_tokens_leave_no_file_or_command_output(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        with tempfile.TemporaryDirectory() as base:
+            store = auth.Store(base)
+            store.folder.mkdir()
+            synthetic_token = "fixture-secret-do-not-log"
+            state = {"host": "fixture-host", "accounts": {"c": {"refresh_token": synthetic_token}}}
+            store.path.write_text(json.dumps(state))
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(output), store.locked():
+                self.assertEqual(store.read(), state)
+                self.assertEqual(auth.Store(base).read(), state)
+            self.assertFalse(store.path.exists())
+            for file in store.folder.iterdir():
+                self.assertNotIn(synthetic_token.encode(), file.read_bytes())
+            self.assertNotIn(synthetic_token, output.getvalue())
+
+    @unittest.skipIf(os.name == "nt", "Windows keeps its encrypted DPAPI file")
+    def test_migration_preserves_old_file_if_vault_verification_fails(self):
+        with tempfile.TemporaryDirectory() as base:
+            store = auth.Store(base)
+            store.folder.mkdir()
+            state = {"host": "fixture-host", "accounts": {"c": {"refresh_token": "fixture"}}}
+            data = json.dumps(state)
+            store.path.write_text(data)
+            with patch.object(auth, "credential_item", return_value=b"wrong"), store.locked():
+                with self.assertRaisesRegex(ValueError, "verify"):
+                    store.read()
+            self.assertEqual(store.path.read_text(), data)
+            self.assertFalse(store.pointer.exists())
+
     def test_loopback_registration_and_revocation(self):
         observed = {}
         def browser(url):
@@ -162,7 +206,8 @@ class TestAuth(unittest.TestCase):
             self.assertEqual(client,"issued")
             self.assertEqual(auth.access(auth.Store(base),client),"access")
             if os.name != "nt":
-                self.assertEqual(store.path.stat().st_mode & 0o777,0o600)
+                self.assertFalse(store.path.exists())
+                self.assertEqual(store.pointer.stat().st_mode & 0o777,0o600)
             with patch.object(auth,"metadata",side_effect=ValueError("offline")), self.assertRaises(ValueError):
                 auth.sign_out(store,client)
             self.assertFalse(store.labels()[client][1])

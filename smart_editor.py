@@ -169,7 +169,12 @@ def editor_info(editor):
     reserved = [card.ord + 1 for card in editor.mw.col.get_note(nid).cards()] if saved else []
     provider = config.get("smart_provider", "chatgpt")
     account = config.get("smart_account", "")
-    connected = provider == "ollama" or bool(account and Store(mw.pm.base).labels().get(account, ("", False))[1])
+    connected = provider == "ollama"
+    if provider == "chatgpt" and account:
+        try:
+            connected = Store(mw.pm.base).labels().get(account, ("", False))[1]
+        except (ValueError, OSError):
+            connected = False
     return {"autoCorrections": config.get("smart_auto_corrections", False),
             "autoPearls": config.get("smart_auto_pearls", False),
             "lastPrompt": config.get("smart_last_prompt", ""), "groupColors": config.get("smart_group_colors", True), "connected": connected, "saved": saved, "reserved": reserved, "model": config.get("smart_model", ""),
