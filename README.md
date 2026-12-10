@@ -217,3 +217,12 @@ While analyzing, use **Run in background** to return to Anki and study. Reopen
 show a notice when they finish or need attention. **Stop here** stops the
 current run and moves completed, checked slides with masks into Final Review.
 Click **Ready/Finish** there when you want to create the notes.
+
+
+In **Final Review → Manual review**, Shift-click multiple boxes and use
+**Group selected** to test them together or **Ungroup selected** to split them.
+Enter space-separated tags for every imported card or use page rules such as
+`1-12, 18: neuro::brainstem`. Page rules use source PDF numbering. **Tag existing
+notes in selected deck** applies tags to notes already in that deck. After
+**Ready/Finish**, Anki opens the destination deck. If its new-card limit leaves
+no new cards available, you can choose to increase today’s limit.

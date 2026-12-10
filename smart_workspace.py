@@ -1,6 +1,8 @@
 """PDF and image workspace that saves native Image Occlusion notes."""
 import html
 import json
+import re
+from uuid import uuid4
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -11,8 +13,8 @@ from anki.stdmodels import StockNotetypeKind
 from aqt import gui_hooks, mw
 from aqt.qt import (
     QAction, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QComboBox, QDialog,
-    QFileDialog, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPen, QPixmap,
+    QFileDialog, QHBoxLayout, QIcon, QImage, QInputDialog, QIODevice, QLabel, QLineEdit,
+    QListView, QListWidget, QListWidgetItem, QMenu, QPainter, QPlainTextEdit, QPen, QPixmap,
     QPushButton, QRectF, QScrollArea, QSize, QSplitter, Qt, QTimer, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
@@ -217,6 +219,26 @@ def native_fields(page, config):
     return "<br>".join(clozes), update_extras("", extras, [])
 
 
+def parse_page_tags(text):
+    rules = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        ranges, separator, tags = line.partition(":")
+        if not separator or not tags.strip():
+            raise ValueError(f"Add tags after a colon on each page range line. Check “{line}”.")
+        for span in ranges.split(","):
+            match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", span)
+            if not match:
+                raise ValueError(f"Invalid page range “{span.strip()}”.")
+            first = int(match[1])
+            last = int(match[2] or match[1])
+            if not 1 <= first <= last:
+                raise ValueError(f"Invalid page range “{span.strip()}”.")
+            rules.append((first, last, tags.split()))
+    return rules
+
+
 class PagePreview(QLabel):
     def __init__(self, workspace):
         super().__init__()
@@ -238,6 +260,11 @@ class PagePreview(QLabel):
         if event.button() != Qt.MouseButton.LeftButton or not page or not workspace.can_edit_masks(page):
             return
         point = event.position()
+        if workspace.reviewing and event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            mask = next((mask for mask in reversed(page.masks) if self.mask_rect(mask).contains(point)), None)
+            if mask is not None:
+                workspace.toggle_selected_mask(mask)
+            return
         if workspace.reviewing:
             selected = self.selected_mask
             if selected and self.handle_rect(self.mask_rect(selected)).contains(point):
@@ -294,6 +321,7 @@ class Workspace(QDialog):
         self.col = mw.col
         self.pages = []
         self.review_queue = []
+        self.selected_masks = set()
         self.document_number = 0
         self.analysis_report = ""
         self.analysis_view = None
@@ -364,6 +392,20 @@ class Workspace(QDialog):
         self.deck_row = self.labeled("Send to deck", self.deck_picker)
         self.deck_row.hide()
         layout.addWidget(self.deck_row)
+        self.tags_all = QLineEdit()
+        self.tags_all.setPlaceholderText("Space-separated tags for every imported page")
+        self.tags_ranges = QPlainTextEdit()
+        self.tags_ranges.setPlaceholderText("One rule per line, e.g. 1-12, 18: neuro::brainstem")
+        self.tags_ranges.setMaximumHeight(72)
+        self.tags_panel = QWidget()
+        tags_layout = QVBoxLayout(self.tags_panel)
+        tags_layout.setContentsMargins(0, 0, 0, 0)
+        tags_layout.addWidget(self.labeled("Tags for all imported cards", self.tags_all))
+        tags_layout.addWidget(self.labeled("Tags by PDF page", self.tags_ranges))
+        self.tag_deck_button = self.control("Tag existing notes in selected deck…", self.tag_destination_deck)
+        tags_layout.addWidget(self.tag_deck_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.tags_panel.hide()
+        layout.addWidget(self.tags_panel)
 
         navigation = QHBoxLayout()
         self.page_jump = QComboBox()
@@ -405,6 +447,14 @@ class Workspace(QDialog):
         self.manual_review = self.control("Manual review", self.toggle_manual_review)
         self.manual_review.setCheckable(True)
         sidebar.addWidget(self.manual_review)
+        group_actions = QHBoxLayout()
+        self.group_button = self.control("Group selected", lambda: self.regroup_masks(ungroup=False))
+        self.ungroup_button = self.control("Ungroup selected", lambda: self.regroup_masks(ungroup=True))
+        group_actions.addWidget(self.group_button)
+        group_actions.addWidget(self.ungroup_button)
+        self.group_controls = QWidget()
+        self.group_controls.setLayout(group_actions)
+        sidebar.addWidget(self.group_controls)
         self.include_slide = QCheckBox("Include this slide in the deck")
         self.include_slide.toggled.connect(self.set_current_page_included)
         self.controls.append(self.include_slide)
@@ -493,6 +543,7 @@ class Workspace(QDialog):
         self.manual_review.setChecked(False)
         self.preview.drag = None
         self.preview.selected_mask = None
+        self.selected_masks.clear()
         self.page_jump.blockSignals(True)
         self.page_jump.setCurrentIndex(row)
         self.page_jump.blockSignals(False)
@@ -532,6 +583,10 @@ class Workspace(QDialog):
         for widget in (self.source_button, self.mode_row, self.prompt_row, self.prepare_button, self.stage_button):
             widget.setVisible(not reviewing)
         self.deck_row.setVisible(reviewing)
+        self.tags_panel.setVisible(reviewing)
+        self.tag_deck_button.setEnabled(reviewing and not self.stop and self.deck_picker.currentData() is not None)
+        self.group_controls.setVisible(reviewing and self.manual_review.isChecked())
+        self.update_group_actions()
         self.finish_button.setVisible(reviewing)
         self.manual_review.setVisible(reviewing)
         self.include_slide.setVisible(reviewing)
@@ -696,14 +751,55 @@ class Workspace(QDialog):
 
     def toggle_manual_review(self):
         self.preview.drag = None
+        self.selected_masks.clear()
+        self.update_actions()
         page = self.current()
         if page:
             self.draw_preview(page)
         if self.manual_review.isChecked():
             self.status.setText("Click a box to select it, drag to move, or drag its bottom-right handle to resize. "
-                                "Drag on empty space to draw a new box.")
+                                "Shift-click boxes to select several. Drag on empty space to draw a new box.")
+
+    def toggle_selected_mask(self, mask):
+        key = mask["id"]
+        if key in self.selected_masks:
+            self.selected_masks.remove(key)
+        else:
+            self.selected_masks.add(key)
+        self.update_group_actions()
+        self.draw_preview(self.current())
+
+    def update_group_actions(self):
+        page = self.current()
+        selected = [mask for mask in page.masks if mask["id"] in self.selected_masks] if page else []
+        enabled = bool(page and self.reviewing and self.can_edit_masks(page))
+        self.group_button.setEnabled(enabled and len({mask["group"] for mask in selected}) > 1)
+        self.ungroup_button.setEnabled(enabled and any(
+            sum(other["group"] == mask["group"] for other in page.masks) > 1 for mask in selected))
+
+    def regroup_masks(self, *, ungroup):
+        page = self.current()
+        if not page or not self.reviewing or not self.can_edit_masks(page):
+            return
+        selected = [mask for mask in page.masks if mask["id"] in self.selected_masks]
+        if not selected:
+            return
+        if ungroup:
+            shared = {mask["group"] for mask in selected if sum(
+                other["group"] == mask["group"] for other in page.masks) > 1}
+            for mask in selected:
+                if mask["group"] in shared:
+                    mask["group"] = "manual-" + uuid4().hex
+        elif len({mask["group"] for mask in selected}) > 1:
+            group = "manual-" + uuid4().hex
+            for mask in selected:
+                mask["group"] = group
+        self.refresh()
+        self.update_group_actions()
 
     def select_mask(self, mask):
+        self.selected_masks = {mask["id"]} if mask else set()
+        self.update_group_actions()
         self.preview.selected_mask = mask
         for index in range(self.checklist.count()):
             item = self.checklist.item(index)
@@ -775,6 +871,9 @@ class Workspace(QDialog):
             painter.drawRect(rect)
             if show_numbers:
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
+                if self.manual_review.isChecked() and mask["id"] in self.selected_masks:
+                    painter.setPen(QPen(QColor("#ffffff"), 2))
+                    painter.drawRect(rect)
         selected = self.preview.selected_mask
         if show_numbers and selected and self.reviewing and self.manual_review.isChecked():
             x, y, w, h = selected["box"]
@@ -1158,6 +1257,31 @@ class Workspace(QDialog):
             parent=self, defaultno=True,
         )
 
+    def tag_destination_deck(self):
+        if self.stop or not self.reviewing or mw.col is not self.col:
+            return
+        deck = self.col.decks.get(self.deck_picker.currentData(), default=False)
+        if not deck:
+            return
+        tags, accepted = QInputDialog.getText(self, "Tag existing deck notes", "Tags separated by spaces")
+        if not accepted or not tags.strip():
+            return
+        ids = self.col.decks.cids(deck["id"], children=False)
+        if not ids:
+            self.status.setText("This deck has no existing cards to tag.")
+            return
+        note_ids = sorted({self.col.get_card(card_id).nid for card_id in ids})
+        if not askUser(f"Add these tags to {len(note_ids)} existing notes in {deck['name']}?",
+                       parent=self, defaultno=True):
+            return
+        try:
+            self.col.tags.bulk_add(note_ids, " ".join(tags.split()))
+        except Exception as error:
+            showWarning(f"Could not tag existing notes. {error}", parent=self)
+        else:
+            mw.reset()
+            self.status.setText(f"Applied tags to {len(note_ids)} existing notes in {deck['name']}.")
+
     def save_pages(self):
         if mw.col is not self.col:
             showWarning("Reopen this workspace in the current profile.", parent=self)
@@ -1170,6 +1294,8 @@ class Workspace(QDialog):
             return
         try:
             config = settings()
+            all_tags = self.tags_all.text().split()
+            range_tags = parse_page_tags(self.tags_ranges.toPlainText())
             model = note_type(self.col)
             indices = self.col._backend.get_image_occlusion_fields(model["id"])
             deck = self.col.decks.get(self.deck_picker.currentData(), default=False)
@@ -1195,9 +1321,16 @@ class Workspace(QDialog):
             if count:
                 mw.reset()
             if success and self.confirm_discard():
-                from aqt.utils import tooltip
-                tooltip(message, parent=mw)
+                self.col.decks.set_current(deck["id"])
+                mw.moveToState("overview")
                 super(Workspace, self).accept()
+                tooltip(html.escape(message), parent=mw)
+                if card_count and not self.col.sched.counts()[0] and askUser(
+                        "This deck’s new-card limit leaves no new cards available now. "
+                        "Increase today’s limit by the number of cards just imported?",
+                        parent=mw, defaultno=True):
+                    self.col.sched.extend_limits(card_count, 0)
+                    mw.moveToState("overview")
 
         def save_next():
             nonlocal count, card_count
@@ -1215,6 +1348,10 @@ class Workspace(QDialog):
                 note.fields[indices.occlusions] = masks
                 note.fields[indices.header] = html.escape(page.title)
                 note.fields[indices.back_extra] = extra
+                page_number = page.order[1]
+                tags = all_tags + [tag for first, last, values in range_tags
+                                   if first <= page_number <= last for tag in values]
+                note.tags = list(dict.fromkeys(tags))
                 self.col.add_note(note, deck["id"])
                 page.saved = True
                 count += 1
@@ -1222,7 +1359,12 @@ class Workspace(QDialog):
                 item.setCheckState(Qt.CheckState.Unchecked)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 item.setText(f"{page.title} · Sent")
-                card_count += len(note.card_ids())
+                cards = list(note.card_ids())
+                if not cards:
+                    raise ValueError("Anki saved the note but generated no cards.")
+                if set(self.col.decks.for_card_ids(cards)) != {deck["id"]}:
+                    self.col.set_deck(cards, deck["id"])
+                card_count += len(cards)
             except Exception as error:
                 finish(f"Saved {count} of {len(pages)} notes. Error on {page.title}: {error}")
                 return
